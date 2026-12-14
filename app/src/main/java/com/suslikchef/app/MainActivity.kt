@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Refresh
@@ -70,6 +71,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,15 +208,23 @@ data class CalculatedLineItem(
     val purchasedWeightGrams: Int,
     val summaryQuantityLabel: String,
     val unitPriceRub: Double,
-    val lineTotalRub: Double,
-    val lineOldTotalRub: Double?
+    /** Цена на кассе за купленное количество (чек) */
+    val lineCheckTotalRub: Double,
+    val lineOldCheckTotalRub: Double?,
+    /** Пропорциональная стоимость фактического расхода на выбранные порции */
+    val linePortionTotalRub: Double
 )
 
 data class CalculatedDishOption(
     val recipe: RecipeItem,
     val servings: Int,
-    val totalReceiptRub: Double,
+    /** Итоговый чек на кассе */
+    val totalCheckRub: Double,
+    /** Итоговая стоимость расхода на выбранные порции */
+    val totalPortionRub: Double,
+    /** Стоимость 1 порции по пропорциональному расходу */
     val pricePerServingRub: Double,
+    /** Сдача от бюджета по чеку на кассе */
     val changeRub: Double,
     val items: List<CalculatedLineItem>
 )
@@ -341,7 +351,6 @@ fun SuslikChefApp() {
 
     val budgetRub = budgetInput.replace(',', '.').trim().toDoubleOrNull() ?: 0.0
     val normalizedQuery = searchQuery.trim().lowercase(Locale.getDefault())
-
     val skusBySlot = remember(allSkus) { allSkus.groupBy { it.ingredientSlot } }
 
     val matchedDishes = remember(
@@ -386,32 +395,16 @@ fun SuslikChefApp() {
                 .toList()
 
             val sorted = when (sortOrder) {
-                DishSortOrder.EXPENSIVE_FIRST -> allMatching.sortedByDescending { it.totalReceiptRub }
-                DishSortOrder.CHEAP_FIRST -> allMatching.sortedBy { it.totalReceiptRub }
+                DishSortOrder.EXPENSIVE_FIRST -> allMatching.sortedByDescending { it.totalCheckRub }
+                DishSortOrder.CHEAP_FIRST -> allMatching.sortedBy { it.totalCheckRub }
                 DishSortOrder.DEFAULT_ORDER -> allMatching
             }
             sorted.take(200)
         }
     }
 
-    val activeDish: CalculatedDishOption? = remember(
-        activeRecipeId,
-        matchedDishes,
-        servings,
-        budgetRub,
-        selectedSkuBySlot.toMap(),
-        skuPrices.toMap()
-    ) {
-        val recipe = recipes.firstOrNull { it.id == activeRecipeId } ?: return@remember null
-        matchedDishes.firstOrNull { it.recipe.id == recipe.id }
-            ?: calculateRecipeOption(
-                recipe = recipe,
-                servings = servings,
-                allSkus = allSkus,
-                selectedSkuBySlot = selectedSkuBySlot,
-                prices = skuPrices,
-                budgetRub = max(budgetRub, 999999.0)
-            )
+    val activeRecipe = remember(activeRecipeId, recipes) {
+        recipes.firstOrNull { it.id == activeRecipeId }
     }
 
     BackgroundMagnitPriceSyncer(
@@ -493,7 +486,7 @@ fun SuslikChefApp() {
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Чек на кассе • 500 рецептов офлайн",
+                                text = "Чек и порция • 500 рецептов офлайн",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -858,9 +851,14 @@ fun SuslikChefApp() {
         }
     }
 
-    activeDish?.let { dish ->
+    activeRecipe?.let { recipe ->
         FullScreenRecipeAndBasket(
-            option = dish,
+            recipe = recipe,
+            servings = servings,
+            budgetRub = budgetRub,
+            allSkus = allSkus,
+            selectedSkuBySlot = selectedSkuBySlot,
+            skuPrices = skuPrices,
             skuImageUrls = skuImageUrls,
             onClose = { activeRecipeId = null },
             onSelectVariantForSlot = { slot -> variantPickerSlot = slot },
@@ -944,7 +942,7 @@ fun SuslikChefApp() {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "${formatRub(actualPrice)} ₽",
+                                        text = "Чек: ${formatRub(actualPrice)} ₽",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1197,7 +1195,7 @@ private fun DishOptionCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${formatRub(option.totalReceiptRub)} ₽",
+                        text = "Чек: ${formatRub(option.totalCheckRub)} ₽",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1205,9 +1203,10 @@ private fun DishOptionCard(
                         maxLines = 1
                     )
                     Text(
-                        text = "чек на кассе",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "Порция: ~${formatRub(option.pricePerServingRub)} ₽",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                         softWrap = false,
                         maxLines = 1
                     )
@@ -1229,7 +1228,7 @@ private fun DishOptionCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "За 1 порцию: ~${formatRub(option.pricePerServingRub)} ₽",
+                        text = "Расход на ${servingLabel(option.servings)}: ~${formatRub(option.totalPortionRub)} ₽",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1263,16 +1262,52 @@ private fun DishOptionCard(
 
 @Composable
 private fun FullScreenRecipeAndBasket(
-    option: CalculatedDishOption,
+    recipe: RecipeItem,
+    servings: Int,
+    budgetRub: Double,
+    allSkus: List<MagnitSku>,
+    selectedSkuBySlot: Map<String, String>,
+    skuPrices: Map<String, Double>,
     skuImageUrls: Map<String, String>,
     onClose: () -> Unit,
     onSelectVariantForSlot: (String) -> Unit,
     onEditSkuPrice: (MagnitSku) -> Unit
 ) {
     val checkedIds = remember { mutableStateMapOf<String, Boolean>() }
+    val removedSlots = remember { mutableStateListOf<String>() }
 
-    val recipeIngredientsSummary = remember(option.items) {
-        "Продукты (${option.items.size}): " + option.items.joinToString(", ") {
+    val activeIngredients = remember(recipe.ingredients, removedSlots.toList()) {
+        recipe.ingredients.filterNot { removedSlots.contains(it.ingredientSlot) }
+    }
+
+    val liveOption = remember(
+        recipe,
+        servings,
+        budgetRub,
+        allSkus,
+        selectedSkuBySlot.toMap(),
+        skuPrices.toMap(),
+        activeIngredients
+    ) {
+        calculateRecipeOption(
+            recipe = recipe.copy(ingredients = activeIngredients),
+            servings = servings,
+            allSkus = allSkus,
+            selectedSkuBySlot = selectedSkuBySlot,
+            prices = skuPrices,
+            budgetRub = max(budgetRub, 999999.0)
+        )
+    }
+
+    val items = liveOption?.items ?: emptyList()
+    val totalCheckRub = liveOption?.totalCheckRub ?: 0.0
+    val totalPortionRub = liveOption?.totalPortionRub ?: 0.0
+    val pricePerServingRub = liveOption?.pricePerServingRub ?: 0.0
+    val changeRub = max(0.0, budgetRub - totalCheckRub)
+
+    val recipeIngredientsSummary = remember(items) {
+        if (items.isEmpty()) "Все товары из корзины убраны"
+        else "Продукты (${items.size}): " + items.joinToString(", ") {
             "${it.sku.baseIngredientName} (${it.recipeAmountLabel})"
         }
     }
@@ -1302,14 +1337,14 @@ private fun FullScreenRecipeAndBasket(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = option.recipe.title,
+                                text = recipe.title,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Чек: ${formatRub(option.totalReceiptRub)} ₽ • За порцию: ~${formatRub(option.pricePerServingRub)} ₽ • ${servingLabel(option.servings)}",
+                                text = "Чек: ${formatRub(totalCheckRub)} ₽ • 1 порция: ~${formatRub(pricePerServingRub)} ₽ • ${servingLabel(servings)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1340,12 +1375,12 @@ private fun FullScreenRecipeAndBasket(
                     ) {
                         Column {
                             Text(
-                                text = "Итого на кассе: ${formatRub(option.totalReceiptRub)} ₽",
+                                text = "Чек на кассе: ${formatRub(totalCheckRub)} ₽",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Сдача: ${formatRub(option.changeRub)} ₽",
+                                text = "Порция: ~${formatRub(pricePerServingRub)} ₽ (${servingLabel(servings)}: ~${formatRub(totalPortionRub)} ₽) • Сдача: ${formatRub(changeRub)} ₽",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1368,7 +1403,7 @@ private fun FullScreenRecipeAndBasket(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    DishArtworkBanner(recipe = option.recipe)
+                    DishArtworkBanner(recipe = recipe)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = recipeIngredientsSummary,
@@ -1377,15 +1412,26 @@ private fun FullScreenRecipeAndBasket(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Корзина в Магните",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Корзина в Магните",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (removedSlots.isNotEmpty()) {
+                            TextButton(onClick = { removedSlots.clear() }) {
+                                Text("Вернуть убранные (${removedSlots.size})")
+                            }
+                        }
+                    }
                 }
 
-                items(option.items, key = { it.sku.skuId }) { line ->
+                items(items, key = { it.sku.skuId }) { line ->
                     val isChecked = checkedIds[line.sku.skuId] == true
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -1451,14 +1497,22 @@ private fun FullScreenRecipeAndBasket(
 
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "${formatRub(line.lineTotalRub)} ₽",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = "Чек: ${formatRub(line.lineCheckTotalRub)} ₽",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         softWrap = false,
                                         maxLines = 1
                                     )
-                                    line.lineOldTotalRub?.let { oldSum ->
+                                    Text(
+                                        text = "Порция: ~${formatRub(line.linePortionTotalRub)} ₽",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        softWrap = false,
+                                        maxLines = 1
+                                    )
+                                    line.lineOldCheckTotalRub?.let { oldSum ->
                                         Text(
                                             text = "${formatRub(oldSum)} ₽",
                                             style = MaterialTheme.typography.labelSmall,
@@ -1468,16 +1522,29 @@ private fun FullScreenRecipeAndBasket(
                                             maxLines = 1
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { onEditSkuPrice(line.sku) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Edit,
-                                            contentDescription = "Поправить цену",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(17.dp)
-                                        )
+                                    Row {
+                                        IconButton(
+                                            onClick = { onEditSkuPrice(line.sku) },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = "Поправить цену",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { removedSlots.add(line.sku.ingredientSlot) },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Удалить товар из корзины",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1499,9 +1566,9 @@ private fun FullScreenRecipeAndBasket(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 val purchaseModeNote = if (line.sku.isWeighted) {
-                                    "В рецепт: ${line.recipeAmountLabel} • берём ${line.purchasedWeightGrams} г на вес"
+                                    "На порции: ${line.recipeAmountLabel} (~${formatRub(line.linePortionTotalRub)} ₽) • в чек: ${line.purchasedWeightGrams} г (${formatRub(line.lineCheckTotalRub)} ₽)"
                                 } else {
-                                    "В рецепт: ${line.recipeAmountLabel} • берём ${line.buyUnitsCount} уп."
+                                    "На порции: ${line.recipeAmountLabel} (~${formatRub(line.linePortionTotalRub)} ₽) • в чек: ${line.buyUnitsCount} уп. (${formatRub(line.lineCheckTotalRub)} ₽)"
                                 }
                                 Text(
                                     text = purchaseModeNote,
@@ -1570,14 +1637,14 @@ private fun FullScreenRecipeAndBasket(
                 item {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Пошаговый рецепт (~${option.recipe.cookMinutes} мин)",
+                        text = "Пошаговый рецепт (~${recipe.cookMinutes} мин)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                items(option.recipe.steps.size) { index ->
+                items(recipe.steps.size) { index ->
                     Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1585,7 +1652,7 @@ private fun FullScreenRecipeAndBasket(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "${index + 1}. ${option.recipe.steps[index]}",
+                            text = "${index + 1}. ${recipe.steps[index]}",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(12.dp)
                         )
@@ -1800,11 +1867,13 @@ private fun BackgroundMagnitPriceSyncer(
 
         mainHandler.postDelayed({
             completeOnce(SyncStatus.OFFLINE_FALLBACK, "Цены магазина (${store.city})")
-        }, 9000L)
+        }, 12000L)
 
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.blockNetworkImage = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.userAgentString =
                 "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
@@ -1828,6 +1897,15 @@ private fun BackgroundMagnitPriceSyncer(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (finished) return
+
+                    view?.postDelayed({
+                        if (!finished) view.scrollBy(0, 900)
+                    }, 1500L)
+
+                    view?.postDelayed({
+                        if (!finished) view.scrollBy(0, 1200)
+                    }, 3000L)
+
                     view?.postDelayed({
                         if (!finished) {
                             view.evaluateJavascript(
@@ -1838,22 +1916,24 @@ private fun BackgroundMagnitPriceSyncer(
                                         var imgs = document.querySelectorAll('img');
                                         for (var i = 0; i < imgs.length; i++) {
                                             var img = imgs[i];
-                                            var src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
+                                            var srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
+                                            var firstSrcset = srcset ? srcset.split(',')[0].trim().split(' ')[0] : '';
+                                            var src = img.currentSrc || img.src || img.getAttribute('data-src') || firstSrcset || '';
                                             if (!src || src.indexOf('http') !== 0) continue;
-                                            if (src.indexOf('svg') !== -1 || src.indexOf('logo') !== -1) continue;
+                                            if (src.indexOf('.svg') !== -1 || src.indexOf('logo') !== -1 || src.indexOf('favicon') !== -1) continue;
                                             var p = img.parentElement;
                                             var txt = '';
-                                            for (var d = 0; d < 6 && p; d++) {
+                                            for (var d = 0; d < 7 && p; d++) {
                                                 var cand = (p.innerText || p.getAttribute('alt') || img.alt || '').trim();
                                                 if (cand.length >= 3) {
-                                                    txt = cand.slice(0, 260);
-                                                    if (cand.length >= 6) break;
+                                                    txt = cand.slice(0, 300);
+                                                    if (cand.length >= 8) break;
                                                 }
                                                 p = p.parentElement;
                                             }
                                             cards.push({ img: src, text: txt });
                                         }
-                                        var bodyTxt = document.body ? document.body.innerText.slice(0, 45000) : '';
+                                        var bodyTxt = document.body ? document.body.innerText.slice(0, 50000) : '';
                                         MagnitBridge.onCatalogJsonCollected(JSON.stringify({ cards: cards, text: bodyTxt }));
                                     } catch (e) {
                                         MagnitBridge.onCatalogJsonCollected('');
@@ -1863,7 +1943,7 @@ private fun BackgroundMagnitPriceSyncer(
                                 null
                             )
                         }
-                    }, 3000L)
+                    }, 4800L)
                 }
 
                 override fun onReceivedError(
@@ -1971,7 +2051,8 @@ private fun calculateRecipeOption(
     val skusBySlot = allSkus.groupBy { it.ingredientSlot }
     val skusById = allSkus.associateBy { it.skuId }
     val lineItems = mutableListOf<CalculatedLineItem>()
-    var totalReceipt = 0.0
+    var totalCheck = 0.0
+    var totalPortion = 0.0
 
     for (req in recipe.ingredients) {
         val chosenId = selectedSkuBySlot[req.ingredientSlot]
@@ -1986,31 +2067,39 @@ private fun calculateRecipeOption(
             "$neededGrams г"
         }
 
-        val (buyUnitsCount, purchasedGrams, lineTotal, lineOldTotal, summaryLabel) = if (sku.isWeighted) {
+        val (buyUnitsCount, purchasedGrams, lineCheckCost, lineOldCheckCost, portionCost, summaryLabel) = if (sku.isWeighted) {
             val step = max(50, sku.weighStepGrams)
             val floorMin = max(step, sku.minPurchaseGrams)
             val rawRounded = ceil(neededGrams.toDouble() / step.toDouble()).toInt() * step
             val purchased = max(floorMin, rawRounded)
-            val ratio = purchased.toDouble() / max(1, sku.gramsPerUnit).toDouble()
-            val cost = ((effectiveUnitPrice * ratio) * 10.0).roundToInt() / 10.0
-            val oldCost = sku.oldPriceRub?.let { oldKg ->
-                ((oldKg * ratio) * 10.0).roundToInt() / 10.0
+            val checkRatio = purchased.toDouble() / max(1, sku.gramsPerUnit).toDouble()
+            val portionRatio = neededGrams.toDouble() / max(1, sku.gramsPerUnit).toDouble()
+
+            val checkCost = ((effectiveUnitPrice * checkRatio) * 10.0).roundToInt() / 10.0
+            val oldCheckCost = sku.oldPriceRub?.let { oldKg ->
+                ((oldKg * checkRatio) * 10.0).roundToInt() / 10.0
             }
+            val pCost = ((effectiveUnitPrice * portionRatio) * 10.0).roundToInt() / 10.0
+
             val label = if (purchased >= 1000) {
                 val kgVal = (purchased / 100.0).roundToInt() / 10.0
                 "${formatRub(kgVal)} кг"
             } else {
                 "$purchased г"
             }
-            Quintuple(1, purchased, cost, oldCost, label)
+            Sextuple(1, purchased, checkCost, oldCheckCost, pCost, label)
         } else {
             val packs = max(1, ceil(neededGrams.toDouble() / max(1, sku.gramsPerUnit).toDouble()).toInt())
-            val cost = effectiveUnitPrice * packs
-            val oldCost = sku.oldPriceRub?.let { it * packs }
-            Quintuple(packs, packs * sku.gramsPerUnit, cost, oldCost, "$packs уп.")
+            val checkCost = effectiveUnitPrice * packs
+            val oldCheckCost = sku.oldPriceRub?.let { it * packs }
+            val portionRatio = neededGrams.toDouble() / max(1, sku.gramsPerUnit).toDouble()
+            val pCost = ((effectiveUnitPrice * portionRatio) * 10.0).roundToInt() / 10.0
+            Sextuple(packs, packs * sku.gramsPerUnit, checkCost, oldCheckCost, pCost, "$packs уп.")
         }
 
-        totalReceipt += lineTotal
+        totalCheck += lineCheckCost
+        totalPortion += portionCost
+
         lineItems.add(
             CalculatedLineItem(
                 sku = sku,
@@ -2020,30 +2109,39 @@ private fun calculateRecipeOption(
                 purchasedWeightGrams = purchasedGrams,
                 summaryQuantityLabel = summaryLabel,
                 unitPriceRub = effectiveUnitPrice,
-                lineTotalRub = lineTotal,
-                lineOldTotalRub = lineOldTotal
+                lineCheckTotalRub = lineCheckCost,
+                lineOldCheckTotalRub = oldCheckCost,
+                linePortionTotalRub = portionCost
             )
         )
     }
 
-    if (lineItems.isEmpty() || totalReceipt > budgetRub + 0.01) {
+    if (lineItems.isEmpty() || totalCheck > budgetRub + 0.01) {
         return null
     }
 
-    val pricePerServing = totalReceipt / max(1, servings)
-    val change = max(0.0, budgetRub - totalReceipt)
+    val pricePerServing = totalPortion / max(1, servings)
+    val change = max(0.0, budgetRub - totalCheck)
 
     return CalculatedDishOption(
         recipe = recipe,
         servings = servings,
-        totalReceiptRub = totalReceipt,
+        totalCheckRub = totalCheck,
+        totalPortionRub = totalPortion,
         pricePerServingRub = pricePerServing,
         changeRub = change,
         items = lineItems
     )
 }
 
-private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
+private data class Sextuple<A, B, C, D, E, F>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+    val fifth: E,
+    val sixth: F
+)
 
 private fun formatRub(amount: Double): String {
     val rounded = (amount * 10.0).roundToInt() / 10.0
