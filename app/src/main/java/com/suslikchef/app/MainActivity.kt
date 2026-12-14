@@ -35,17 +35,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Restaurant
-import androidx.compose.material.icons.outlined.Scale
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Storefront
-import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -208,23 +206,17 @@ data class CalculatedLineItem(
     val purchasedWeightGrams: Int,
     val summaryQuantityLabel: String,
     val unitPriceRub: Double,
-    /** Цена на кассе за купленное количество (чек) */
     val lineCheckTotalRub: Double,
     val lineOldCheckTotalRub: Double?,
-    /** Пропорциональная стоимость фактического расхода на выбранные порции */
     val linePortionTotalRub: Double
 )
 
 data class CalculatedDishOption(
     val recipe: RecipeItem,
     val servings: Int,
-    /** Итоговый чек на кассе */
     val totalCheckRub: Double,
-    /** Итоговая стоимость расхода на выбранные порции */
     val totalPortionRub: Double,
-    /** Стоимость 1 порции по пропорциональному расходу */
     val pricePerServingRub: Double,
-    /** Сдача от бюджета по чеку на кассе */
     val changeRub: Double,
     val items: List<CalculatedLineItem>
 )
@@ -471,7 +463,7 @@ fun SuslikChefApp() {
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Restaurant,
+                                imageVector = Icons.Default.Star,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(19.dp)
@@ -495,7 +487,7 @@ fun SuslikChefApp() {
 
                     IconButton(onClick = { syncTriggerNonce++ }) {
                         Icon(
-                            imageVector = Icons.Outlined.Refresh,
+                            imageVector = Icons.Default.Refresh,
                             contentDescription = "Обновить цены Магнита",
                             tint = MaterialTheme.colorScheme.primary
                         )
@@ -524,7 +516,7 @@ fun SuslikChefApp() {
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Storefront,
+                                imageVector = Icons.Default.Home,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(19.dp)
@@ -716,7 +708,7 @@ fun SuslikChefApp() {
                     placeholder = { Text("Поиск блюда или продукта: плов, курица, сыр...") },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.Search,
+                            imageVector = Icons.Default.Search,
                             contentDescription = "Поиск"
                         )
                     },
@@ -724,7 +716,7 @@ fun SuslikChefApp() {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Close,
+                                    imageVector = Icons.Default.Close,
                                     contentDescription = "Очистить поиск"
                                 )
                             }
@@ -1352,7 +1344,7 @@ private fun FullScreenRecipeAndBasket(
                         Spacer(modifier = Modifier.width(8.dp))
                         IconButton(onClick = onClose) {
                             Icon(
-                                imageVector = Icons.Outlined.Close,
+                                imageVector = Icons.Default.Close,
                                 contentDescription = "Закрыть",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
@@ -1528,7 +1520,7 @@ private fun FullScreenRecipeAndBasket(
                                             modifier = Modifier.size(30.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.Edit,
+                                                imageVector = Icons.Default.Edit,
                                                 contentDescription = "Поправить цену",
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(17.dp)
@@ -1539,7 +1531,7 @@ private fun FullScreenRecipeAndBasket(
                                             modifier = Modifier.size(30.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                imageVector = Icons.Default.Delete,
                                                 contentDescription = "Удалить товар из корзины",
                                                 tint = MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.size(18.dp)
@@ -1558,8 +1550,7 @@ private fun FullScreenRecipeAndBasket(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(
-                                    imageVector = if (line.sku.isWeighted) Icons.Outlined.Scale
-                                    else Icons.Outlined.Inventory2,
+                                    imageVector = Icons.Default.ShoppingCart,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -1590,7 +1581,7 @@ private fun FullScreenRecipeAndBasket(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.SwapHoriz,
+                                        imageVector = Icons.Default.Refresh,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1615,7 +1606,7 @@ private fun FullScreenRecipeAndBasket(
                                         modifier = Modifier.padding(horizontal = 10.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
+                                            imageVector = Icons.Default.Check,
                                             contentDescription = null,
                                             tint = if (isChecked) MaterialTheme.colorScheme.primary
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
