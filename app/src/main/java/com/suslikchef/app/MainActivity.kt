@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Scale
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -189,6 +190,10 @@ data class RecipeItem(
     val category: String,
     val cookMinutes: Int,
     val baseServings: Int,
+    val dishEmoji: String,
+    val dishAccentHex: Long,
+    val dishBadge: String,
+    val searchAliases: List<String>,
     val ingredients: List<RecipeIngredientReq>,
     val steps: List<String>
 )
@@ -218,6 +223,12 @@ data class ParsedMagnitItemData(
     val priceRub: Double?,
     val imageUrl: String?
 )
+
+enum class DishSortOrder(val label: String) {
+    EXPENSIVE_FIRST("Дороже"),
+    CHEAP_FIRST("Дешевле"),
+    DEFAULT_ORDER("По порядку")
+}
 
 enum class SyncStatus {
     IDLE, SYNCING, UPDATED, OFFLINE_FALLBACK
@@ -288,7 +299,7 @@ fun SuslikChefApp() {
         mutableStateMapOf<String, String>().apply {
             allSkus.forEach { sku ->
                 val savedUrl = prefs.getString("img_${sku.skuId}", null)
-                if (!savedUrl.isNullOrBlank()) {
+                if (!savedUrl.isNullOrBlank() && savedUrl.startsWith("http")) {
                     put(sku.skuId, savedUrl)
                 }
             }
@@ -305,6 +316,8 @@ fun SuslikChefApp() {
     var servings by remember { mutableStateOf(prefs.getInt("last_servings", 1).coerceIn(1, 4)) }
     val categories = listOf("Все", "Сытное", "Быстрое", "Супы", "Завтрак", "Без мяса")
     var selectedCategory by remember { mutableStateOf("Все") }
+    var sortOrder by remember { mutableStateOf(DishSortOrder.EXPENSIVE_FIRST) }
+    var searchQuery by remember { mutableStateOf("") }
 
     var activeRecipeId by remember { mutableStateOf<Int?>(null) }
     var showStoreDialog by remember { mutableStateOf(false) }
@@ -327,11 +340,16 @@ fun SuslikChefApp() {
     }
 
     val budgetRub = budgetInput.replace(',', '.').trim().toDoubleOrNull() ?: 0.0
+    val normalizedQuery = searchQuery.trim().lowercase(Locale.getDefault())
+
+    val skusBySlot = remember(allSkus) { allSkus.groupBy { it.ingredientSlot } }
 
     val matchedDishes = remember(
         budgetRub,
         servings,
         selectedCategory,
+        sortOrder,
+        normalizedQuery,
         selectedSkuBySlot.toMap(),
         skuPrices.toMap()
     ) {
@@ -341,6 +359,20 @@ fun SuslikChefApp() {
             val allMatching = recipes
                 .asSequence()
                 .filter { selectedCategory == "Все" || it.category == selectedCategory }
+                .filter { recipe ->
+                    if (normalizedQuery.isEmpty()) true
+                    else {
+                        val inTitle = recipe.title.lowercase(Locale.getDefault()).contains(normalizedQuery)
+                        val inAliases = recipe.searchAliases.any { it.contains(normalizedQuery) }
+                        val inIngredients = recipe.ingredients.any { req ->
+                            skusBySlot[req.ingredientSlot]?.any { sku ->
+                                sku.baseIngredientName.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
+                                    sku.fullMagnitTitle.lowercase(Locale.getDefault()).contains(normalizedQuery)
+                            } == true
+                        }
+                        inTitle || inAliases || inIngredients
+                    }
+                }
                 .mapNotNull { recipe ->
                     calculateRecipeOption(
                         recipe = recipe,
@@ -353,27 +385,12 @@ fun SuslikChefApp() {
                 }
                 .toList()
 
-            val byPriceBand = allMatching.sortedByDescending { it.totalReceiptRub }
-            val interleaved = mutableListOf<CalculatedDishOption>()
-            val usedIds = HashSet<Int>()
-            val step = max(1, byPriceBand.size / 12)
-            for (offset in 0 until step) {
-                var idx = offset
-                while (idx < byPriceBand.size && interleaved.size < 40) {
-                    val candidate = byPriceBand[idx]
-                    if (usedIds.add(candidate.recipe.id)) {
-                        interleaved.add(candidate)
-                    }
-                    idx += step
-                }
+            val sorted = when (sortOrder) {
+                DishSortOrder.EXPENSIVE_FIRST -> allMatching.sortedByDescending { it.totalReceiptRub }
+                DishSortOrder.CHEAP_FIRST -> allMatching.sortedBy { it.totalReceiptRub }
+                DishSortOrder.DEFAULT_ORDER -> allMatching
             }
-            for (candidate in byPriceBand) {
-                if (interleaved.size >= 40) break
-                if (usedIds.add(candidate.recipe.id)) {
-                    interleaved.add(candidate)
-                }
-            }
-            interleaved
+            sorted.take(200)
         }
     }
 
@@ -393,7 +410,7 @@ fun SuslikChefApp() {
                 allSkus = allSkus,
                 selectedSkuBySlot = selectedSkuBySlot,
                 prices = skuPrices,
-                budgetRub = max(budgetRub, 99999.0)
+                budgetRub = max(budgetRub, 999999.0)
             )
     }
 
@@ -412,6 +429,7 @@ fun SuslikChefApp() {
             if (parsedMap.isNotEmpty()) {
                 val editor = prefs.edit()
                 var anyPriceUpdated = false
+                var foundPhotosCount = 0
                 parsedMap.forEach { (skuId, data) ->
                     if (data.priceRub != null && data.priceRub in 5.0..5000.0) {
                         skuPrices[skuId] = data.priceRub
@@ -421,14 +439,17 @@ fun SuslikChefApp() {
                     if (!data.imageUrl.isNullOrBlank()) {
                         skuImageUrls[skuId] = data.imageUrl
                         editor.putString("img_$skuId", data.imageUrl)
+                        foundPhotosCount++
                     }
                 }
-                if (anyPriceUpdated) {
-                    val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                    val updatedLabel = "Обновлено с сайта в $nowStr"
-                    editor.putString("last_sync_${selectedStore.id}", updatedLabel)
-                    lastSyncLabel = updatedLabel
+                val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                val updatedLabel = if (anyPriceUpdated) {
+                    "Сайт $nowStr • фото с сайта: $foundPhotosCount"
+                } else {
+                    "Цены магазина (${selectedStore.city}) • фото с сайта: $foundPhotosCount"
                 }
+                editor.putString("last_sync_${selectedStore.id}", updatedLabel)
+                lastSyncLabel = updatedLabel
                 editor.apply()
             }
         }
@@ -563,7 +584,7 @@ fun SuslikChefApp() {
                     )
                 } else {
                     Text(
-                        text = "Цены магазина: $lastSyncLabel",
+                        text = "$lastSyncLabel • фото в кэше: ${skuImageUrls.size}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 5.dp)
@@ -609,7 +630,7 @@ fun SuslikChefApp() {
                                 suffix = { Text("₽") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.width(124.dp)
+                                modifier = Modifier.width(136.dp)
                             )
                         }
 
@@ -619,7 +640,7 @@ fun SuslikChefApp() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            listOf("500", "800", "1000", "1500").forEach { preset ->
+                            listOf("500", "800", "1500", "5000").forEach { preset ->
                                 val selected = budgetInput == preset
                                 FilterChip(
                                     selected = selected,
@@ -695,6 +716,33 @@ fun SuslikChefApp() {
             }
 
             item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Поиск блюда или продукта: плов, курица, сыр...") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Поиск"
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Очистить поиск"
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            item {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -706,6 +754,31 @@ fun SuslikChefApp() {
                             label = {
                                 Text(
                                     text = cat,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+            }
+
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(DishSortOrder.entries) { order ->
+                        FilterChip(
+                            selected = sortOrder == order,
+                            onClick = { sortOrder = order },
+                            label = {
+                                Text(
+                                    text = order.label,
                                     softWrap = false,
                                     maxLines = 1
                                 )
@@ -758,12 +831,16 @@ fun SuslikChefApp() {
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "Для такой суммы и числа порций полный чек в магазине вышел выше бюджета.",
+                                text = if (normalizedQuery.isNotEmpty()) {
+                                    "По запросу «$searchQuery» с текущим бюджетом блюд не найдено."
+                                } else {
+                                    "Для такой суммы и числа порций полный чек в магазине вышел выше бюджета."
+                                },
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Попробуйте увеличить сумму (например, до 800–1500 ₽), выбрать 1 порцию или «Быстрое» / «Завтрак».",
+                                text = "Попробуйте очистить поиск, увеличить бюджет или выбрать другую категорию.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -937,6 +1014,73 @@ fun SuslikChefApp() {
 }
 
 @Composable
+private fun DishArtworkBanner(recipe: RecipeItem) {
+    val accent = Color(recipe.dishAccentHex)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(92.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.30f),
+                        accent.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.surfaceVariant
+                    )
+                )
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = recipe.dishEmoji,
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = accent.copy(alpha = 0.22f)
+                    ) {
+                        Text(
+                            text = recipe.dishBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Готовится ~${recipe.cookMinutes} мин",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MagnitProductCardThumb(
     sku: MagnitSku,
     imageUrl: String?,
@@ -1028,6 +1172,10 @@ private fun DishOptionCard(
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            DishArtworkBanner(recipe = option.recipe)
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1220,6 +1368,8 @@ private fun FullScreenRecipeAndBasket(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
+                    DishArtworkBanner(recipe = option.recipe)
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = recipeIngredientsSummary,
                         style = MaterialTheme.typography.bodyMedium,
@@ -1688,17 +1838,20 @@ private fun BackgroundMagnitPriceSyncer(
                                         var imgs = document.querySelectorAll('img');
                                         for (var i = 0; i < imgs.length; i++) {
                                             var img = imgs[i];
-                                            var src = img.currentSrc || img.src || '';
+                                            var src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
                                             if (!src || src.indexOf('http') !== 0) continue;
+                                            if (src.indexOf('svg') !== -1 || src.indexOf('logo') !== -1) continue;
                                             var p = img.parentElement;
-                                            for (var d = 0; d < 4 && p; d++) {
-                                                var txt = (p.innerText || '').trim();
-                                                if (txt.length >= 6 && txt.length <= 260) {
-                                                    cards.push({ img: src, text: txt });
-                                                    break;
+                                            var txt = '';
+                                            for (var d = 0; d < 6 && p; d++) {
+                                                var cand = (p.innerText || p.getAttribute('alt') || img.alt || '').trim();
+                                                if (cand.length >= 3) {
+                                                    txt = cand.slice(0, 260);
+                                                    if (cand.length >= 6) break;
                                                 }
                                                 p = p.parentElement;
                                             }
+                                            cards.push({ img: src, text: txt });
                                         }
                                         var bodyTxt = document.body ? document.body.innerText.slice(0, 45000) : '';
                                         MagnitBridge.onCatalogJsonCollected(JSON.stringify({ cards: cards, text: bodyTxt }));
@@ -1710,7 +1863,7 @@ private fun BackgroundMagnitPriceSyncer(
                                 null
                             )
                         }
-                    }, 2800L)
+                    }, 3000L)
                 }
 
                 override fun onReceivedError(
@@ -1968,80 +2121,63 @@ private fun saveCustomStores(prefs: android.content.SharedPreferences, stores: L
 }
 
 private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
-    // Рис (3 варианта)
     MagnitSku("rice_round_800", "rice", "Рис", "Рис круглозёрный белый шлифованный «Моя цена», 800 г", "Моя цена", "🍚", 0xFF6B8E23, "800 г", 800, false, priceRub = 89.0, oldPriceRub = 105.0, discountPercent = 15, searchKeywords = listOf("рис круглозёрный", "рис")),
     MagnitSku("rice_long_800", "rice", "Рис", "Рис длиннозёрный пропаренный «Магнит Свежий», 800 г", "Магнит Свежий", "🌾", 0xFFD97706, "800 г", 800, false, priceRub = 109.0, oldPriceRub = 129.0, discountPercent = 16, searchKeywords = listOf("рис длиннозёрный", "пропаренный")),
     MagnitSku("rice_bags_400", "rice", "Рис", "Рис в пакетиках для варки «Магнит», 400 г (5×80 г)", "Магнит", "🥡", 0xFF2563EB, "400 г", 400, false, priceRub = 79.0, searchKeywords = listOf("рис в пакетиках", "пакетиках")),
 
-    // Яйцо (3 варианта)
     MagnitSku("eggs_c1_10", "eggs", "Яйцо", "Яйца куриные столовые категории С1 «Магнит Свежий», 10 шт.", "Магнит Свежий", "🥚", 0xFFD97706, "10 шт.", 550, false, isPieceCounted = true, gramsPerPiece = 55, priceRub = 96.0, oldPriceRub = 112.0, discountPercent = 14, searchKeywords = listOf("яйца", "яйцо")),
     MagnitSku("eggs_c0_10", "eggs", "Яйцо", "Яйца куриные отборные категории С0 «Магнит Свежий», 10 шт.", "Магнит Свежий", "🥚", 0xFFB45309, "10 шт.", 620, false, isPieceCounted = true, gramsPerPiece = 62, priceRub = 114.0, oldPriceRub = 129.0, discountPercent = 12, searchKeywords = listOf("яйца с0", "отборные")),
     MagnitSku("eggs_c2_10", "eggs", "Яйцо", "Яйца куриные категории С2 «Моя цена», 10 шт.", "Моя цена", "🥚", 0xFF65A30D, "10 шт.", 480, false, isPieceCounted = true, gramsPerPiece = 48, priceRub = 82.0, searchKeywords = listOf("яйца с2")),
 
-    // Сметана (3 варианта)
     MagnitSku("sour_cream_15_300", "sour_cream", "Сметана", "Сметана термостатная 15% «Магнит», 300 г", "Магнит", "🍨", 0xFF0284C7, "300 г", 300, false, priceRub = 74.0, oldPriceRub = 86.0, discountPercent = 14, searchKeywords = listOf("сметана")),
     MagnitSku("sour_cream_20_300", "sour_cream", "Сметана", "Сметана классическая 20% «Моя цена», 300 г", "Моя цена", "🍨", 0xFF65A30D, "300 г", 300, false, priceRub = 68.0, searchKeywords = listOf("сметана 20")),
     MagnitSku("sour_cream_15_180", "sour_cream", "Сметана", "Сметана 15% «Простоквашино», 180 г", "Простоквашино", "🍨", 0xFF1D4ED8, "180 г", 180, false, priceRub = 62.0, oldPriceRub = 72.0, discountPercent = 14, searchKeywords = listOf("простоквашино сметана")),
 
-    // Томаты (3 варианта)
     MagnitSku("tomato_weighted", "tomato", "Томаты", "Томаты красные грунтовые свежие, весовые (1 кг)", "Фреш / Магнит", "🍅", 0xFFDC2626, "на вес", 1000, true, minPurchaseGrams = 150, weighStepGrams = 50, priceRub = 199.0, oldPriceRub = 239.0, discountPercent = 17, searchKeywords = listOf("томаты", "помидоры")),
     MagnitSku("tomato_plum_500", "tomato", "Томаты", "Томаты сливовидные красные в лотке, 500 г", "Магнит Свежий", "🍅", 0xFFB91C1C, "500 г", 500, false, priceRub = 129.0, oldPriceRub = 149.0, discountPercent = 13, searchKeywords = listOf("томаты сливовидные")),
     MagnitSku("tomato_cherry_250", "tomato", "Томаты", "Томаты Черри красные в стакане, 250 г", "Магнит Свежий", "🍒", 0xFFE11D48, "250 г", 250, false, priceRub = 119.0, searchKeywords = listOf("черри")),
 
-    // Сыр (3 варианта)
     MagnitSku("cheese_150", "cheese", "Сыр", "Сыр полутвёрдый «Российский» 50% «Магнит», 150 г", "Магнит", "🧀", 0xFFEAB308, "150 г", 150, false, priceRub = 139.0, oldPriceRub = 159.0, discountPercent = 13, searchKeywords = listOf("сыр российский", "сыр")),
     MagnitSku("cheese_holland_200", "cheese", "Сыр", "Сыр полутвёрдый «Голландский» 45% «Магнит», 200 г", "Магнит", "🧀", 0xFFCA8A04, "200 г", 200, false, priceRub = 169.0, oldPriceRub = 195.0, discountPercent = 13, searchKeywords = listOf("сыр голландский")),
     MagnitSku("cheese_myprice_150", "cheese", "Сыр", "Сыр полутвёрдый «Пошехонский» «Моя цена», 150 г", "Моя цена", "🧀", 0xFF65A30D, "150 г", 150, false, priceRub = 115.0, searchKeywords = listOf("пошехонский")),
 
-    // Масло (3 варианта)
     MagnitSku("oil_900", "oil", "Масло", "Масло подсолнечное рафинированное «Магнит», 900 мл", "Магнит", "🫗", 0xFFD97706, "900 мл", 900, false, priceRub = 115.0, oldPriceRub = 135.0, discountPercent = 15, searchKeywords = listOf("масло подсолнечное", "подсолнечное")),
     MagnitSku("oil_myprice_900", "oil", "Масло", "Масло подсолнечное рафинированное «Моя цена», 900 мл", "Моя цена", "🫗", 0xFF65A30D, "900 мл", 900, false, priceRub = 99.0, searchKeywords = listOf("масло моя цена")),
     MagnitSku("oil_sloboda_1000", "oil", "Масло", "Масло подсолнечное «Слобода» рафинированное, 1 л", "Слобода", "🌻", 0xFF16A34A, "1 л", 1000, false, priceRub = 149.0, oldPriceRub = 179.0, discountPercent = 17, searchKeywords = listOf("слобода")),
 
-    // Картофель (2 варианта)
     MagnitSku("potato_weighted", "potato", "Картофель", "Картофель продовольственный свежий, весовой (1 кг)", "Фреш / Магнит", "🥔", 0xFFA16207, "на вес", 1000, true, minPurchaseGrams = 200, weighStepGrams = 100, priceRub = 54.0, oldPriceRub = 64.0, discountPercent = 16, searchKeywords = listOf("картофель", "картошка")),
     MagnitSku("potato_washed_2000", "potato", "Картофель", "Картофель мытый фасованный в сетке, 2 кг", "Магнит Свежий", "🥔", 0xFF854D0E, "2 кг", 2000, false, priceRub = 119.0, searchKeywords = listOf("картофель мытый")),
 
-    // Лук (2 варианта)
     MagnitSku("onion_weighted", "onion", "Лук", "Лук репчатый свежий урожай, весовой (1 кг)", "Фреш / Магнит", "🧅", 0xFFB45309, "на вес", 1000, true, minPurchaseGrams = 100, weighStepGrams = 50, priceRub = 42.0, searchKeywords = listOf("лук")),
     MagnitSku("onion_red_500", "onion", "Лук", "Лук красный салатный в сетке, 500 г", "Магнит Свежий", "🧅", 0xFF9333EA, "500 г", 500, false, priceRub = 59.0, searchKeywords = listOf("лук красный")),
 
-    // Морковь (2 варианта)
     MagnitSku("carrot_weighted", "carrot", "Морковь", "Морковь столовая мытая, весовая (1 кг)", "Фреш / Магнит", "🥕", 0xFFEA580C, "на вес", 1000, true, minPurchaseGrams = 100, weighStepGrams = 50, priceRub = 46.0, oldPriceRub = 55.0, discountPercent = 16, searchKeywords = listOf("морковь")),
     MagnitSku("carrot_pack_1000", "carrot", "Морковь", "Морковь мытая в пакете «Магнит Свежий», 1 кг", "Магнит Свежий", "🥕", 0xFFC2410C, "1 кг", 1000, false, priceRub = 58.0, searchKeywords = listOf("морковь в пакете")),
 
-    // Капуста (2 варианта)
     MagnitSku("cabbage_weighted", "cabbage", "Капуста", "Капуста белокочанная свежая, весовая (1 кг)", "Фреш / Магнит", "🥬", 0xFF16A34A, "на вес", 1000, true, minPurchaseGrams = 300, weighStepGrams = 100, priceRub = 39.0, searchKeywords = listOf("капуста")),
     MagnitSku("cabbage_peking_weighted", "cabbage", "Капуста", "Капуста пекинская свежая, весовая (1 кг)", "Фреш / Магнит", "🥬", 0xFF22C55E, "на вес", 1000, true, minPurchaseGrams = 300, weighStepGrams = 100, priceRub = 99.0, oldPriceRub = 119.0, discountPercent = 17, searchKeywords = listOf("капуста пекинская")),
 
-    // Огурцы (2 варианта)
     MagnitSku("cucumber_weighted", "cucumber", "Огурцы", "Огурцы среднеплодные гладкие, весовые (1 кг)", "Фреш / Магнит", "🥒", 0xFF15803D, "на вес", 1000, true, minPurchaseGrams = 150, weighStepGrams = 50, priceRub = 179.0, searchKeywords = listOf("огурцы")),
     MagnitSku("cucumber_short_450", "cucumber", "Огурцы", "Огурцы короткоплодные пупырчатые в лотке, 450 г", "Магнит Свежий", "🥒", 0xFF166534, "450 г", 450, false, priceRub = 109.0, oldPriceRub = 129.0, discountPercent = 16, searchKeywords = listOf("огурцы короткоплодные")),
 
-    // Гречка (2 варианта)
     MagnitSku("buckwheat_800", "buckwheat", "Гречка", "Крупа гречневая ядрица «Моя цена», 800 г", "Моя цена", "🤎", 0xFF78350F, "800 г", 800, false, priceRub = 74.0, oldPriceRub = 89.0, discountPercent = 17, searchKeywords = listOf("гречка", "гречневая")),
     MagnitSku("buckwheat_magnit_800", "buckwheat", "Гречка", "Крупа гречневая ядрица экстра «Магнит», 800 г", "Магнит", "🤎", 0xFF92400E, "800 г", 800, false, priceRub = 89.0, searchKeywords = listOf("гречка экстра")),
 
-    // Овсянка (2 варианта)
     MagnitSku("oats_400", "oats", "Овсянка", "Хлопья овсяные «Геркулес» «Магнит», 400 г", "Магнит", "🥣", 0xFFD97706, "400 г", 400, false, priceRub = 52.0, searchKeywords = listOf("овсяные", "геркулес")),
     MagnitSku("oats_myprice_400", "oats", "Овсянка", "Хлопья овсяные «Моя цена», 400 г", "Моя цена", "🥣", 0xFF65A30D, "400 г", 400, false, priceRub = 39.0, searchKeywords = listOf("овсяные моя цена")),
 
-    // Горох (2 варианта)
     MagnitSku("peas_700", "peas", "Горох", "Горох колотый шлифованный «Моя цена», 700 г", "Моя цена", "🟡", 0xFFCA8A04, "700 г", 700, false, priceRub = 59.0, searchKeywords = listOf("горох")),
     MagnitSku("peas_magnit_800", "peas", "Горох", "Горох жёлтый колотый «Магнит», 800 г", "Магнит", "🟡", 0xFFEAB308, "800 г", 800, false, priceRub = 69.0, searchKeywords = listOf("горох жёлтый")),
 
-    // Макароны (3 варианта)
     MagnitSku("pasta_450", "pasta", "Макароны", "Макаронные изделия «Перья» «Магнит», 450 г", "Магнит", "🍝", 0xFFD97706, "450 г", 450, false, priceRub = 64.0, oldPriceRub = 76.0, discountPercent = 16, searchKeywords = listOf("макароны", "перья")),
     MagnitSku("pasta_spirals_450", "pasta", "Макароны", "Макаронные изделия «Спирали» «Моя цена», 450 г", "Моя цена", "🌀", 0xFF65A30D, "450 г", 450, false, priceRub = 49.0, searchKeywords = listOf("спирали")),
     MagnitSku("pasta_makfa_450", "pasta", "Макароны", "Макаронные изделия «Макфа» витки, 450 г", "Макфа", "🍝", 0xFFDC2626, "450 г", 450, false, priceRub = 79.0, oldPriceRub = 95.0, discountPercent = 17, searchKeywords = listOf("макфа")),
 
-    // Соль и Перец (по 2 варианта)
     MagnitSku("salt_1000", "salt", "Соль", "Соль пищевая выварочная «Моя цена», 1 кг", "Моя цена", "🧂", 0xFF475569, "1 кг", 1000, false, priceRub = 22.0, searchKeywords = listOf("соль")),
     MagnitSku("salt_iodized_1000", "salt", "Соль", "Соль пищевая йодированная «Магнит», 1 кг", "Магнит", "🧂", 0xFF0284C7, "1 кг", 1000, false, priceRub = 29.0, searchKeywords = listOf("соль йодированная")),
     MagnitSku("pepper_20", "pepper", "Перец", "Перец чёрный молотый «Магнит», 20 г", "Магнит", "🌶️", 0xFF334155, "20 г", 20, false, priceRub = 34.0, searchKeywords = listOf("перец молотый", "перец чёрный")),
     MagnitSku("pepper_myprice_20", "pepper", "Перец", "Перец чёрный молотый «Моя цена», 20 г", "Моя цена", "🌶️", 0xFF65A30D, "20 г", 20, false, priceRub = 24.0, searchKeywords = listOf("перец моя цена")),
 
-    // Курица, фарш и сосиски (по 2-3 варианта)
     MagnitSku("chicken_thigh_700", "chicken_thigh", "Куриное бедро", "Бедро цыплёнка-бройлера охлаждённое «Магнит Свежий», 700 г", "Магнит Свежий", "🍗", 0xFFEA580C, "700 г", 700, false, priceRub = 215.0, oldPriceRub = 249.0, discountPercent = 14, searchKeywords = listOf("бедро куриное", "курица")),
     MagnitSku("chicken_thigh_fillet_650", "chicken_thigh", "Куриное бедро", "Филе бедра цыплёнка без кости «Петелинка», 650 г", "Петелинка", "🍗", 0xFFDC2626, "650 г", 650, false, priceRub = 259.0, oldPriceRub = 299.0, discountPercent = 13, searchKeywords = listOf("филе бедра")),
     MagnitSku("chicken_fillet_600", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка охлаждённое «Магнит Свежий», 600 г", "Магнит Свежий", "🥩", 0xFFE11D48, "600 г", 600, false, priceRub = 249.0, oldPriceRub = 279.0, discountPercent = 11, searchKeywords = listOf("филе куриное", "филе")),
@@ -2051,7 +2187,6 @@ private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
     MagnitSku("sausages_400", "sausages", "Сосиски", "Сосиски варёные «Молочные» «Магнит», 400 г", "Магнит", "🌭", 0xFFDC2626, "400 г", 400, false, priceRub = 149.0, oldPriceRub = 175.0, discountPercent = 15, searchKeywords = listOf("сосиски")),
     MagnitSku("sausages_myprice_400", "sausages", "Сосиски", "Сосиски «Классические» «Моя цена», 400 г", "Моя цена", "🌭", 0xFF65A30D, "400 г", 400, false, priceRub = 109.0, searchKeywords = listOf("сосиски моя цена")),
 
-    // Молоко, творог, хлеб, томатная паста (по 2 варианта)
     MagnitSku("milk_900", "milk", "Молоко", "Молоко пастеризованное 2.5% «Моя цена», 900 мл", "Моя цена", "🥛", 0xFF0284C7, "900 мл", 900, false, priceRub = 76.0, searchKeywords = listOf("молоко")),
     MagnitSku("milk_32_900", "milk", "Молоко", "Молоко ультрапастеризованное 3.2% «Магнит», 950 мл", "Магнит", "🥛", 0xFF1D4ED8, "950 мл", 950, false, priceRub = 89.0, oldPriceRub = 104.0, discountPercent = 14, searchKeywords = listOf("молоко 3.2")),
     MagnitSku("cottage_cheese_200", "cottage_cheese", "Творог", "Творог рассыпчатый 5% «Магнит», 200 г", "Магнит", "🧀", 0xFF0369A1, "200 г", 200, false, priceRub = 88.0, searchKeywords = listOf("творог")),
@@ -2068,6 +2203,10 @@ private data class DishBaseTemplate(
     val category: String,
     val cookMinutes: Int,
     val baseGrams: Int,
+    val emoji: String,
+    val accentHex: Long,
+    val badge: String,
+    val aliases: List<String>,
     val methodText: String
 )
 
@@ -2088,14 +2227,14 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
     val validSlots = skus.map { it.ingredientSlot }.toSet()
 
     val bases = listOf(
-        DishBaseTemplate("Гречка", "buckwheat", "Сытное", 30, 120, "Промойте крупу и сварите до рассыпчатости в подсоленной воде (1:2)."),
-        DishBaseTemplate("Рис", "rice", "Сытное", 28, 120, "Промойте рис до прозрачной воды и томите под крышкой до готовности."),
-        DishBaseTemplate("Макароны", "pasta", "Быстрое", 20, 130, "Отварите макароны в кипящей подсоленной воде до состояния al dente."),
-        DishBaseTemplate("Картофель", "potato", "Сытное", 35, 220, "Очистите картофель, нарежьте ровными кусочками и обжарьте или отварите."),
-        DishBaseTemplate("Гороховый суп", "peas", "Супы", 45, 110, "Сварите колотый горох в кастрюле с водой, добавьте овощи и томите до мягкости."),
-        DishBaseTemplate("Овсянка", "oats", "Завтрак", 12, 90, "Всыпьте овсяные хлопья в горячую жидкость и варите 5–7 минут, помешивая."),
-        DishBaseTemplate("Яичница-болтунья", "eggs", "Завтрак", 12, 160, "Взбейте яйца со щепоткой соли и аккуратно прогрейте на сковороде до нежной текстуры."),
-        DishBaseTemplate("Капуста тушёная", "cabbage", "Без мяса", 35, 240, "Нашинкуйте капусту и тушите на слабом огне с добавлением масла и воды.")
+        DishBaseTemplate("Гречка", "buckwheat", "Сытное", 30, 120, "🍲", 0xFF78350F, "Гречневая подача", listOf("гречка", "каша"), "Промойте крупу и сварите до рассыпчатости в подсоленной воде (1:2)."),
+        DishBaseTemplate("Рис", "rice", "Сытное", 28, 120, "🍚", 0xFFD97706, "Плов / рисовая подача", listOf("рис", "плов", "каша"), "Промойте рис до прозрачной воды и томите под крышкой с морковью и луком до готовности."),
+        DishBaseTemplate("Макароны", "pasta", "Быстрое", 20, 130, "🍝", 0xFFEA580C, "Горячая паста", listOf("макароны", "паста", "перья", "спирали"), "Отварите макароны в кипящей подсоленной воде до состояния al dente."),
+        DishBaseTemplate("Картофель", "potato", "Сытное", 35, 220, "🥔", 0xFFA16207, "Домашний картофель", listOf("картофель", "картошка", "жареная", "пюре"), "Очистите картофель, нарежьте ровными кусочками и обжарьте или отварите."),
+        DishBaseTemplate("Гороховый суп", "peas", "Супы", 45, 110, "🥣", 0xFFCA8A04, "Наваристый суп", listOf("суп", "горох", "гороховый"), "Сварите колотый горох в кастрюле с водой, добавьте овощи и томите до мягкости."),
+        DishBaseTemplate("Овсянка", "oats", "Завтрак", 12, 90, "🌾", 0xFF65A30D, "Тёплый завтрак", listOf("овсянка", "геркулес", "каша", "завтрак"), "Всыпьте овсяные хлопья в горячую жидкость и варите 5–7 минут, помешивая."),
+        DishBaseTemplate("Яичница-болтунья", "eggs", "Завтрак", 12, 160, "🍳", 0xFFEAB308, "Сковорода на завтрак", listOf("яичница", "яйца", "омлет", "болтунья", "завтрак"), "Взбейте яйца со щепоткой соли и аккуратно прогрейте на сковороде до нежной текстуры."),
+        DishBaseTemplate("Капуста тушёная", "cabbage", "Без мяса", 35, 240, "🥬", 0xFF16A34A, "Овощное тушение", listOf("капуста", "тушёная", "постное", "овощи"), "Нашинкуйте капусту и тушите на слабом огне с добавлением масла и воды.")
     )
 
     val proteins = listOf(
@@ -2165,8 +2304,15 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                     else -> b.category
                 }
 
-                val title = "${b.baseName} ${p.label}, ${s.label}"
-                    .replaceFirstChar { it.uppercase() }
+                val isPlovLike = b.mainSlot == "rice" &&
+                    p.slot in listOf("chicken_thigh", "chicken_fillet", "minced_meat") &&
+                    s.extraSlots.contains("carrot")
+
+                val title = if (isPlovLike) {
+                    "Плов ${p.label} с морковью и луком"
+                } else {
+                    "${b.baseName} ${p.label}, ${s.label}".replaceFirstChar { it.uppercase() }
+                }
 
                 val steps = listOf(
                     b.methodText,
@@ -2185,6 +2331,10 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                         category = effectiveCategory,
                         cookMinutes = b.cookMinutes + (s.extraSlots.size * 2),
                         baseServings = 1,
+                        dishEmoji = if (isPlovLike) "🍛" else b.emoji,
+                        dishAccentHex = if (isPlovLike) 0xFFD97706 else b.accentHex,
+                        dishBadge = if (isPlovLike) "Домашний плов" else b.badge,
+                        searchAliases = b.aliases + if (isPlovLike) listOf("плов") else emptyList(),
                         ingredients = ingMap.values.toList(),
                         steps = steps
                     )
