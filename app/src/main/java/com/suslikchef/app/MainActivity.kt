@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -161,13 +162,14 @@ data class MagnitSku(
     val ingredientSlot: String,
     val baseIngredientName: String,
     val fullMagnitTitle: String,
-    val imageUrl: String,
     val brandTag: String,
     val badgeEmoji: String,
-    val unitLabel: String,
+    val cardAccentColor: Long,
+    val shortPackBadge: String,
     val gramsPerUnit: Int,
     val isWeighted: Boolean,
-    val weighStepGrams: Int,
+    val minPurchaseGrams: Int = 150,
+    val weighStepGrams: Int = 50,
     val isPieceCounted: Boolean = false,
     val gramsPerPiece: Int = 0,
     val priceRub: Double,
@@ -199,7 +201,8 @@ data class CalculatedLineItem(
     val purchasedWeightGrams: Int,
     val summaryQuantityLabel: String,
     val unitPriceRub: Double,
-    val lineTotalRub: Double
+    val lineTotalRub: Double,
+    val lineOldTotalRub: Double?
 )
 
 data class CalculatedDishOption(
@@ -209,6 +212,11 @@ data class CalculatedDishOption(
     val pricePerServingRub: Double,
     val changeRub: Double,
     val items: List<CalculatedLineItem>
+)
+
+data class ParsedMagnitItemData(
+    val priceRub: Double?,
+    val imageUrl: String?
 )
 
 enum class SyncStatus {
@@ -260,7 +268,8 @@ fun SuslikChefApp() {
         mutableStateMapOf<String, String>().apply {
             allSkus.groupBy { it.ingredientSlot }.forEach { (slot, list) ->
                 val savedSku = prefs.getString("sku_${selectedStore.id}_$slot", null)
-                put(slot, savedSku ?: list.first().skuId)
+                val valid = if (list.any { it.skuId == savedSku }) savedSku!! else list.first().skuId
+                put(slot, valid)
             }
         }
     }
@@ -271,6 +280,17 @@ fun SuslikChefApp() {
                 val key = "price_${selectedStore.id}_${sku.skuId}"
                 val saved = if (prefs.contains(key)) prefs.getFloat(key, sku.priceRub.toFloat()).toDouble() else sku.priceRub
                 put(sku.skuId, saved)
+            }
+        }
+    }
+
+    val skuImageUrls = remember {
+        mutableStateMapOf<String, String>().apply {
+            allSkus.forEach { sku ->
+                val savedUrl = prefs.getString("img_${sku.skuId}", null)
+                if (!savedUrl.isNullOrBlank()) {
+                    put(sku.skuId, savedUrl)
+                }
             }
         }
     }
@@ -294,7 +314,8 @@ fun SuslikChefApp() {
     LaunchedEffect(selectedStore.id) {
         allSkus.groupBy { it.ingredientSlot }.forEach { (slot, list) ->
             val savedSku = prefs.getString("sku_${selectedStore.id}_$slot", null)
-            selectedSkuBySlot[slot] = savedSku ?: list.first().skuId
+            val valid = if (list.any { it.skuId == savedSku }) savedSku!! else list.first().skuId
+            selectedSkuBySlot[slot] = valid
         }
         allSkus.forEach { sku ->
             val key = "price_${selectedStore.id}_${sku.skuId}"
@@ -387,19 +408,28 @@ fun SuslikChefApp() {
                 prefs.edit().putString("last_sync_${selectedStore.id}", label).apply()
             }
         },
-        onPricesParsed = { parsedMap ->
+        onDataParsed = { parsedMap ->
             if (parsedMap.isNotEmpty()) {
                 val editor = prefs.edit()
-                parsedMap.forEach { (skuId, newPrice) ->
-                    if (newPrice in 5.0..5000.0) {
-                        skuPrices[skuId] = newPrice
-                        editor.putFloat("price_${selectedStore.id}_$skuId", newPrice.toFloat())
+                var anyPriceUpdated = false
+                parsedMap.forEach { (skuId, data) ->
+                    if (data.priceRub != null && data.priceRub in 5.0..5000.0) {
+                        skuPrices[skuId] = data.priceRub
+                        editor.putFloat("price_${selectedStore.id}_$skuId", data.priceRub.toFloat())
+                        anyPriceUpdated = true
+                    }
+                    if (!data.imageUrl.isNullOrBlank()) {
+                        skuImageUrls[skuId] = data.imageUrl
+                        editor.putString("img_$skuId", data.imageUrl)
                     }
                 }
-                val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val updatedLabel = "Обновлено с сайта в $nowStr"
-                editor.putString("last_sync_${selectedStore.id}", updatedLabel).apply()
-                lastSyncLabel = updatedLabel
+                if (anyPriceUpdated) {
+                    val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                    val updatedLabel = "Обновлено с сайта в $nowStr"
+                    editor.putString("last_sync_${selectedStore.id}", updatedLabel)
+                    lastSyncLabel = updatedLabel
+                }
+                editor.apply()
             }
         }
     )
@@ -526,7 +556,7 @@ fun SuslikChefApp() {
                         trackColor = MaterialTheme.colorScheme.primaryContainer
                     )
                     Text(
-                        text = "Проверяем цены магазина...",
+                        text = "Проверяем цены и фото товаров...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
@@ -754,6 +784,7 @@ fun SuslikChefApp() {
     activeDish?.let { dish ->
         FullScreenRecipeAndBasket(
             option = dish,
+            skuImageUrls = skuImageUrls,
             onClose = { activeRecipeId = null },
             onSelectVariantForSlot = { slot -> variantPickerSlot = slot },
             onEditSkuPrice = { sku -> editingSku = sku }
@@ -772,7 +803,7 @@ fun SuslikChefApp() {
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    text = "Выбор товара: $slotTitle",
+                    text = "Варианты в Магните: $slotTitle (${slotVariants.size})",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -785,6 +816,7 @@ fun SuslikChefApp() {
                     items(slotVariants, key = { it.skuId }) { sku ->
                         val isChosen = sku.skuId == currentSkuId
                         val actualPrice = skuPrices[sku.skuId] ?: sku.priceRub
+                        val imgUrl = skuImageUrls[sku.skuId]
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (isChosen) MaterialTheme.colorScheme.primaryContainer
@@ -805,7 +837,7 @@ fun SuslikChefApp() {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
+                                    .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -813,11 +845,10 @@ fun SuslikChefApp() {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    MagnitProductImage(
-                                        imageUrl = sku.imageUrl,
-                                        badgeEmoji = sku.badgeEmoji,
-                                        contentDescription = sku.fullMagnitTitle,
-                                        sizeDp = 44
+                                    MagnitProductCardThumb(
+                                        sku = sku,
+                                        imageUrl = imgUrl,
+                                        sizeDp = 50
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column {
@@ -827,8 +858,7 @@ fun SuslikChefApp() {
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${sku.brandTag} • ${sku.unitLabel}" +
-                                                if (sku.isWeighted) " (весовой)" else " (фасовка)",
+                                            text = if (sku.isWeighted) "${sku.brandTag} • на вес" else "${sku.brandTag} • упаковкой",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -907,13 +937,56 @@ fun SuslikChefApp() {
 }
 
 @Composable
-private fun MagnitProductImage(
-    imageUrl: String,
-    badgeEmoji: String,
-    contentDescription: String,
+private fun MagnitProductCardThumb(
+    sku: MagnitSku,
+    imageUrl: String?,
     sizeDp: Int
 ) {
     val context = LocalContext.current
+    val baseAccent = Color(sku.cardAccentColor)
+
+    @Composable
+    fun StyledPackFallback() {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            baseAccent.copy(alpha = 0.28f),
+                            baseAccent.copy(alpha = 0.12f)
+                        )
+                    )
+                )
+                .padding(4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = sku.badgeEmoji,
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                ) {
+                    Text(
+                        text = sku.shortPackBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
@@ -921,29 +994,23 @@ private fun MagnitProductImage(
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(imageUrl)
-                .setHeader("Referer", "https://magnit.ru/")
-                .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
-                .crossfade(true)
-                .build(),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            loading = {
-                Text(
-                    text = badgeEmoji,
-                    style = MaterialTheme.typography.titleLarge
-                )
-            },
-            error = {
-                Text(
-                    text = badgeEmoji,
-                    style = MaterialTheme.typography.headlineSmall
-                )
-            }
-        )
+        if (!imageUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .setHeader("Referer", "https://magnit.ru/")
+                    .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
+                    .crossfade(true)
+                    .build(),
+                contentDescription = sku.fullMagnitTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { StyledPackFallback() },
+                error = { StyledPackFallback() }
+            )
+        } else {
+            StyledPackFallback()
+        }
     }
 }
 
@@ -1049,13 +1116,13 @@ private fun DishOptionCard(
 @Composable
 private fun FullScreenRecipeAndBasket(
     option: CalculatedDishOption,
+    skuImageUrls: Map<String, String>,
     onClose: () -> Unit,
     onSelectVariantForSlot: (String) -> Unit,
     onEditSkuPrice: (MagnitSku) -> Unit
 ) {
     val checkedIds = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Базовые названия ингредиентов с граммами/штуками для рецепта
     val recipeIngredientsSummary = remember(option.items) {
         "Продукты (${option.items.size}): " + option.items.joinToString(", ") {
             "${it.sku.baseIngredientName} (${it.recipeAmountLabel})"
@@ -1166,11 +1233,6 @@ private fun FullScreenRecipeAndBasket(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "Нажмите «Другой вариант» на любом товаре, чтобы подобрать замену в каталоге Магнита.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 items(option.items, key = { it.sku.skuId }) { line ->
@@ -1191,11 +1253,10 @@ private fun FullScreenRecipeAndBasket(
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                MagnitProductImage(
-                                    imageUrl = line.sku.imageUrl,
-                                    badgeEmoji = line.sku.badgeEmoji,
-                                    contentDescription = line.sku.fullMagnitTitle,
-                                    sizeDp = 56
+                                MagnitProductCardThumb(
+                                    sku = line.sku,
+                                    imageUrl = skuImageUrls[line.sku.skuId],
+                                    sizeDp = 58
                                 )
 
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -1226,19 +1287,13 @@ private fun FullScreenRecipeAndBasket(
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
 
                                     Text(
                                         text = line.sku.fullMagnitTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
-                                    )
-
-                                    Text(
-                                        text = "${line.sku.unitLabel} • цена ${formatRub(line.unitPriceRub)} ₽",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
 
@@ -1249,14 +1304,18 @@ private fun FullScreenRecipeAndBasket(
                                         text = "${formatRub(line.lineTotalRub)} ₽",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = false,
+                                        maxLines = 1
                                     )
-                                    line.sku.oldPriceRub?.let { oldP ->
+                                    line.lineOldTotalRub?.let { oldSum ->
                                         Text(
-                                            text = "${formatRub(oldP * line.buyUnitsCount)} ₽",
+                                            text = "${formatRub(oldSum)} ₽",
                                             style = MaterialTheme.typography.labelSmall,
                                             textDecoration = TextDecoration.LineThrough,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            softWrap = false,
+                                            maxLines = 1
                                         )
                                     }
                                     IconButton(
@@ -1278,33 +1337,27 @@ private fun FullScreenRecipeAndBasket(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = if (line.sku.isWeighted) Icons.Outlined.Scale
-                                        else Icons.Outlined.Inventory2,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    val purchaseModeNote = if (line.sku.isWeighted) {
-                                        "В рецепт: ${line.recipeAmountLabel} • берём ${line.purchasedWeightGrams} г"
-                                    } else {
-                                        "В рецепт: ${line.recipeAmountLabel} • берём ${line.buyUnitsCount} уп."
-                                    }
-                                    Text(
-                                        text = purchaseModeNote,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Icon(
+                                    imageVector = if (line.sku.isWeighted) Icons.Outlined.Scale
+                                    else Icons.Outlined.Inventory2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                val purchaseModeNote = if (line.sku.isWeighted) {
+                                    "В рецепт: ${line.recipeAmountLabel} • берём ${line.purchasedWeightGrams} г на вес"
+                                } else {
+                                    "В рецепт: ${line.recipeAmountLabel} • берём ${line.buyUnitsCount} уп."
                                 }
+                                Text(
+                                    text = purchaseModeNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
@@ -1525,7 +1578,7 @@ private fun EditSkuPriceDialog(
         text = {
             Column {
                 Text(
-                    text = "${sku.fullMagnitTitle} (${sku.unitLabel})",
+                    text = sku.fullMagnitTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -1567,7 +1620,7 @@ private fun BackgroundMagnitPriceSyncer(
     skus: List<MagnitSku>,
     triggerNonce: Int,
     onStatusChanged: (SyncStatus, String?) -> Unit,
-    onPricesParsed: (Map<String, Double>) -> Unit
+    onDataParsed: (Map<String, ParsedMagnitItemData>) -> Unit
 ) {
     val context = LocalContext.current
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -1607,11 +1660,11 @@ private fun BackgroundMagnitPriceSyncer(
 
             val bridge = object : Any() {
                 @JavascriptInterface
-                fun onPageTextCollected(rawText: String) {
-                    val found = extractPricesFromStoreText(rawText, skus)
+                fun onCatalogJsonCollected(rawJson: String) {
+                    val found = extractCatalogDataFromWebDump(rawJson, skus)
                     mainHandler.post {
                         if (found.isNotEmpty()) {
-                            onPricesParsed(found)
+                            onDataParsed(found)
                             completeOnce(SyncStatus.UPDATED, null)
                         } else {
                             completeOnce(SyncStatus.OFFLINE_FALLBACK, "Цены магазина (${store.city})")
@@ -1631,17 +1684,33 @@ private fun BackgroundMagnitPriceSyncer(
                                 """
                                 (function() {
                                     try {
-                                        var text = document.body ? document.body.innerText : '';
-                                        MagnitBridge.onPageTextCollected(text.slice(0, 60000));
+                                        var cards = [];
+                                        var imgs = document.querySelectorAll('img');
+                                        for (var i = 0; i < imgs.length; i++) {
+                                            var img = imgs[i];
+                                            var src = img.currentSrc || img.src || '';
+                                            if (!src || src.indexOf('http') !== 0) continue;
+                                            var p = img.parentElement;
+                                            for (var d = 0; d < 4 && p; d++) {
+                                                var txt = (p.innerText || '').trim();
+                                                if (txt.length >= 6 && txt.length <= 260) {
+                                                    cards.push({ img: src, text: txt });
+                                                    break;
+                                                }
+                                                p = p.parentElement;
+                                            }
+                                        }
+                                        var bodyTxt = document.body ? document.body.innerText.slice(0, 45000) : '';
+                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ cards: cards, text: bodyTxt }));
                                     } catch (e) {
-                                        MagnitBridge.onPageTextCollected('');
+                                        MagnitBridge.onCatalogJsonCollected('');
                                     }
                                 })();
                                 """.trimIndent(),
                                 null
                             )
                         }
-                    }, 2500L)
+                    }, 2800L)
                 }
 
                 override fun onReceivedError(
@@ -1674,34 +1743,66 @@ private fun BackgroundMagnitPriceSyncer(
     }
 }
 
-private fun extractPricesFromStoreText(
-    pageText: String,
+private fun extractCatalogDataFromWebDump(
+    rawJson: String,
     skus: List<MagnitSku>
-): Map<String, Double> {
-    if (pageText.isBlank()) return emptyMap()
-    val lines = pageText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    val result = mutableMapOf<String, Double>()
+): Map<String, ParsedMagnitItemData> {
+    if (rawJson.isBlank()) return emptyMap()
+    val result = mutableMapOf<String, ParsedMagnitItemData>()
     val priceRegex = Regex("""(\d{2,4})(?:[.,](\d{1,2}))?\s*₽""")
 
-    for (i in lines.indices) {
-        val lineLower = lines[i].lowercase(Locale.getDefault())
-        for (sku in skus) {
-            if (result.containsKey(sku.skuId)) continue
-            val matchedKeyword = sku.searchKeywords.any { kw -> lineLower.contains(kw) }
-            if (matchedKeyword) {
-                val windowText = lines.subList(i, minOf(i + 5, lines.size)).joinToString(" ")
-                val match = priceRegex.find(windowText)
-                if (match != null) {
-                    val whole = match.groupValues[1].toDoubleOrNull() ?: continue
-                    val frac = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
-                        ?.let { "0.$it".toDoubleOrNull() } ?: 0.0
-                    val value = whole + frac
-                    if (value in 12.0..2500.0) {
-                        result[sku.skuId] = value
+    try {
+        val root = JSONObject(rawJson)
+        val cards = root.optJSONArray("cards") ?: JSONArray()
+        for (i in 0 until cards.length()) {
+            val item = cards.optJSONObject(i) ?: continue
+            val imgUrl = item.optString("img").takeIf { it.startsWith("http") }
+            val txt = item.optString("text")
+            val txtLower = txt.lowercase(Locale.getDefault())
+
+            for (sku in skus) {
+                if (result.containsKey(sku.skuId)) continue
+                if (sku.searchKeywords.any { kw -> txtLower.contains(kw) }) {
+                    val match = priceRegex.find(txt)
+                    val parsedPrice = match?.let {
+                        val whole = it.groupValues[1].toDoubleOrNull() ?: 0.0
+                        val frac = it.groupValues.getOrNull(2)?.takeIf { f -> f.isNotEmpty() }
+                            ?.let { f -> "0.$f".toDoubleOrNull() } ?: 0.0
+                        val v = whole + frac
+                        if (v in 12.0..2500.0) v else null
+                    }
+                    if (parsedPrice != null || imgUrl != null) {
+                        result[sku.skuId] = ParsedMagnitItemData(parsedPrice, imgUrl)
                     }
                 }
             }
         }
+
+        val fullText = root.optString("text")
+        if (fullText.isNotBlank()) {
+            val lines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            for (i in lines.indices) {
+                val lineLower = lines[i].lowercase(Locale.getDefault())
+                for (sku in skus) {
+                    if (result[sku.skuId]?.priceRub != null) continue
+                    if (sku.searchKeywords.any { kw -> lineLower.contains(kw) }) {
+                        val windowText = lines.subList(i, minOf(i + 5, lines.size)).joinToString(" ")
+                        val match = priceRegex.find(windowText)
+                        if (match != null) {
+                            val whole = match.groupValues[1].toDoubleOrNull() ?: continue
+                            val frac = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                                ?.let { "0.$it".toDoubleOrNull() } ?: 0.0
+                            val v = whole + frac
+                            if (v in 12.0..2500.0) {
+                                val prevImg = result[sku.skuId]?.imageUrl
+                                result[sku.skuId] = ParsedMagnitItemData(v, prevImg)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch (_: Exception) {
     }
     return result
 }
@@ -1732,22 +1833,28 @@ private fun calculateRecipeOption(
             "$neededGrams г"
         }
 
-        val (buyUnitsCount, purchasedGrams, lineTotal, summaryLabel) = if (sku.isWeighted) {
+        val (buyUnitsCount, purchasedGrams, lineTotal, lineOldTotal, summaryLabel) = if (sku.isWeighted) {
             val step = max(50, sku.weighStepGrams)
-            val roundedGrams = max(step, ceil(neededGrams.toDouble() / step.toDouble()).toInt() * step)
-            val pricePerGram = effectiveUnitPrice / max(1, sku.gramsPerUnit).toDouble()
-            val cost = ((pricePerGram * roundedGrams) * 10.0).roundToInt() / 10.0
-            val label = if (roundedGrams >= 1000) {
-                val kgVal = (roundedGrams / 100.0).roundToInt() / 10.0
+            val floorMin = max(step, sku.minPurchaseGrams)
+            val rawRounded = ceil(neededGrams.toDouble() / step.toDouble()).toInt() * step
+            val purchased = max(floorMin, rawRounded)
+            val ratio = purchased.toDouble() / max(1, sku.gramsPerUnit).toDouble()
+            val cost = ((effectiveUnitPrice * ratio) * 10.0).roundToInt() / 10.0
+            val oldCost = sku.oldPriceRub?.let { oldKg ->
+                ((oldKg * ratio) * 10.0).roundToInt() / 10.0
+            }
+            val label = if (purchased >= 1000) {
+                val kgVal = (purchased / 100.0).roundToInt() / 10.0
                 "${formatRub(kgVal)} кг"
             } else {
-                "$roundedGrams г"
+                "$purchased г"
             }
-            Quadruple(1, roundedGrams, cost, label)
+            Quintuple(1, purchased, cost, oldCost, label)
         } else {
             val packs = max(1, ceil(neededGrams.toDouble() / max(1, sku.gramsPerUnit).toDouble()).toInt())
             val cost = effectiveUnitPrice * packs
-            Quadruple(packs, packs * sku.gramsPerUnit, cost, "$packs уп.")
+            val oldCost = sku.oldPriceRub?.let { it * packs }
+            Quintuple(packs, packs * sku.gramsPerUnit, cost, oldCost, "$packs уп.")
         }
 
         totalReceipt += lineTotal
@@ -1760,7 +1867,8 @@ private fun calculateRecipeOption(
                 purchasedWeightGrams = purchasedGrams,
                 summaryQuantityLabel = summaryLabel,
                 unitPriceRub = effectiveUnitPrice,
-                lineTotalRub = lineTotal
+                lineTotalRub = lineTotal,
+                lineOldTotalRub = lineOldTotal
             )
         )
     }
@@ -1782,7 +1890,7 @@ private fun calculateRecipeOption(
     )
 }
 
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 
 private fun formatRub(amount: Double): String {
     val rounded = (amount * 10.0).roundToInt() / 10.0
@@ -1860,527 +1968,98 @@ private fun saveCustomStores(prefs: android.content.SharedPreferences, stores: L
 }
 
 private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
-    MagnitSku(
-        skuId = "rice_round_800",
-        ingredientSlot = "rice",
-        baseIngredientName = "Рис",
-        fullMagnitTitle = "Рис круглозёрный белый шлифованный, 800 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/rice_round_800.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🍚",
-        unitLabel = "800 г",
-        gramsPerUnit = 800,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 89.0,
-        oldPriceRub = 105.0,
-        discountPercent = 15,
-        searchKeywords = listOf("рис круглозёрный", "рис")
-    ),
-    MagnitSku(
-        skuId = "rice_long_800",
-        ingredientSlot = "rice",
-        baseIngredientName = "Рис",
-        fullMagnitTitle = "Рис длиннозёрный пропаренный «Магнит Свежий», 800 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/rice_long_800.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🌾",
-        unitLabel = "800 г",
-        gramsPerUnit = 800,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 109.0,
-        oldPriceRub = 129.0,
-        discountPercent = 16,
-        searchKeywords = listOf("рис длиннозёрный", "пропаренный")
-    ),
-    MagnitSku(
-        skuId = "rice_bags_400",
-        ingredientSlot = "rice",
-        baseIngredientName = "Рис",
-        fullMagnitTitle = "Рис в пакетиках для варки, 400 г (5 шт. × 80 г)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/rice_bags_400.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🥡",
-        unitLabel = "400 г",
-        gramsPerUnit = 400,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 79.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("рис в пакетиках", "пакетиках")
-    ),
+    // Рис (3 варианта)
+    MagnitSku("rice_round_800", "rice", "Рис", "Рис круглозёрный белый шлифованный «Моя цена», 800 г", "Моя цена", "🍚", 0xFF6B8E23, "800 г", 800, false, priceRub = 89.0, oldPriceRub = 105.0, discountPercent = 15, searchKeywords = listOf("рис круглозёрный", "рис")),
+    MagnitSku("rice_long_800", "rice", "Рис", "Рис длиннозёрный пропаренный «Магнит Свежий», 800 г", "Магнит Свежий", "🌾", 0xFFD97706, "800 г", 800, false, priceRub = 109.0, oldPriceRub = 129.0, discountPercent = 16, searchKeywords = listOf("рис длиннозёрный", "пропаренный")),
+    MagnitSku("rice_bags_400", "rice", "Рис", "Рис в пакетиках для варки «Магнит», 400 г (5×80 г)", "Магнит", "🥡", 0xFF2563EB, "400 г", 400, false, priceRub = 79.0, searchKeywords = listOf("рис в пакетиках", "пакетиках")),
 
-    MagnitSku(
-        skuId = "eggs_c1_10",
-        ingredientSlot = "eggs",
-        baseIngredientName = "Яйцо",
-        fullMagnitTitle = "Яйца куриные пищевые столовые категории С1, 10 шт.",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/eggs_c1_10.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🥚",
-        unitLabel = "10 шт.",
-        gramsPerUnit = 550,
-        isWeighted = false,
-        weighStepGrams = 0,
-        isPieceCounted = true,
-        gramsPerPiece = 55,
-        priceRub = 96.0,
-        oldPriceRub = 112.0,
-        discountPercent = 14,
-        searchKeywords = listOf("яйца", "яйцо")
-    ),
-    MagnitSku(
-        skuId = "eggs_c0_10",
-        ingredientSlot = "eggs",
-        baseIngredientName = "Яйцо",
-        fullMagnitTitle = "Яйца куриные отборные категории С0, 10 шт.",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/eggs_c0_10.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🥚",
-        unitLabel = "10 шт.",
-        gramsPerUnit = 620,
-        isWeighted = false,
-        weighStepGrams = 0,
-        isPieceCounted = true,
-        gramsPerPiece = 62,
-        priceRub = 114.0,
-        oldPriceRub = 129.0,
-        discountPercent = 12,
-        searchKeywords = listOf("яйца с0", "отборные")
-    ),
+    // Яйцо (3 варианта)
+    MagnitSku("eggs_c1_10", "eggs", "Яйцо", "Яйца куриные столовые категории С1 «Магнит Свежий», 10 шт.", "Магнит Свежий", "🥚", 0xFFD97706, "10 шт.", 550, false, isPieceCounted = true, gramsPerPiece = 55, priceRub = 96.0, oldPriceRub = 112.0, discountPercent = 14, searchKeywords = listOf("яйца", "яйцо")),
+    MagnitSku("eggs_c0_10", "eggs", "Яйцо", "Яйца куриные отборные категории С0 «Магнит Свежий», 10 шт.", "Магнит Свежий", "🥚", 0xFFB45309, "10 шт.", 620, false, isPieceCounted = true, gramsPerPiece = 62, priceRub = 114.0, oldPriceRub = 129.0, discountPercent = 12, searchKeywords = listOf("яйца с0", "отборные")),
+    MagnitSku("eggs_c2_10", "eggs", "Яйцо", "Яйца куриные категории С2 «Моя цена», 10 шт.", "Моя цена", "🥚", 0xFF65A30D, "10 шт.", 480, false, isPieceCounted = true, gramsPerPiece = 48, priceRub = 82.0, searchKeywords = listOf("яйца с2")),
 
-    MagnitSku(
-        skuId = "sour_cream_15_300",
-        ingredientSlot = "sour_cream",
-        baseIngredientName = "Сметана",
-        fullMagnitTitle = "Сметана термостатная 15% в стаканчике, 300 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/sour_cream_15_300.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🍨",
-        unitLabel = "300 г",
-        gramsPerUnit = 300,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 74.0,
-        oldPriceRub = 86.0,
-        discountPercent = 14,
-        searchKeywords = listOf("сметана")
-    ),
-    MagnitSku(
-        skuId = "sour_cream_20_300",
-        ingredientSlot = "sour_cream",
-        baseIngredientName = "Сметана",
-        fullMagnitTitle = "Сметана классическая 20% «Моя цена», 300 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/sour_cream_20_300.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🍨",
-        unitLabel = "300 г",
-        gramsPerUnit = 300,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 68.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("сметана 20")
-    ),
+    // Сметана (3 варианта)
+    MagnitSku("sour_cream_15_300", "sour_cream", "Сметана", "Сметана термостатная 15% «Магнит», 300 г", "Магнит", "🍨", 0xFF0284C7, "300 г", 300, false, priceRub = 74.0, oldPriceRub = 86.0, discountPercent = 14, searchKeywords = listOf("сметана")),
+    MagnitSku("sour_cream_20_300", "sour_cream", "Сметана", "Сметана классическая 20% «Моя цена», 300 г", "Моя цена", "🍨", 0xFF65A30D, "300 г", 300, false, priceRub = 68.0, searchKeywords = listOf("сметана 20")),
+    MagnitSku("sour_cream_15_180", "sour_cream", "Сметана", "Сметана 15% «Простоквашино», 180 г", "Простоквашино", "🍨", 0xFF1D4ED8, "180 г", 180, false, priceRub = 62.0, oldPriceRub = 72.0, discountPercent = 14, searchKeywords = listOf("простоквашино сметана")),
 
-    MagnitSku(
-        skuId = "potato_weighted",
-        ingredientSlot = "potato",
-        baseIngredientName = "Картофель",
-        fullMagnitTitle = "Картофель продовольственный свежий, весовой (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/potato_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🥔",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 54.0,
-        oldPriceRub = 64.0,
-        discountPercent = 16,
-        searchKeywords = listOf("картофель", "картошка")
-    ),
-    MagnitSku(
-        skuId = "onion_weighted",
-        ingredientSlot = "onion",
-        baseIngredientName = "Лук",
-        fullMagnitTitle = "Лук репчатый свежий урожай, весовой (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/onion_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🧅",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 42.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("лук")
-    ),
-    MagnitSku(
-        skuId = "carrot_weighted",
-        ingredientSlot = "carrot",
-        baseIngredientName = "Морковь",
-        fullMagnitTitle = "Морковь столовая мытая, весовая (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/carrot_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🥕",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 46.0,
-        oldPriceRub = 55.0,
-        discountPercent = 16,
-        searchKeywords = listOf("морковь")
-    ),
-    MagnitSku(
-        skuId = "cabbage_weighted",
-        ingredientSlot = "cabbage",
-        baseIngredientName = "Капуста",
-        fullMagnitTitle = "Капуста белокочанная свежая, весовая (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/cabbage_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🥬",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 39.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("капуста")
-    ),
-    MagnitSku(
-        skuId = "tomato_weighted",
-        ingredientSlot = "tomato",
-        baseIngredientName = "Томаты",
-        fullMagnitTitle = "Томаты красные грунтовые, весовые (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/tomato_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🍅",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 199.0,
-        oldPriceRub = 239.0,
-        discountPercent = 17,
-        searchKeywords = listOf("томаты", "помидоры")
-    ),
-    MagnitSku(
-        skuId = "cucumber_weighted",
-        ingredientSlot = "cucumber",
-        baseIngredientName = "Огурцы",
-        fullMagnitTitle = "Огурцы среднеплодные гладкие, весовые (1 кг)",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/cucumber_weighted.jpg",
-        brandTag = "Фреш / Магнит",
-        badgeEmoji = "🥒",
-        unitLabel = "1 кг (весовой)",
-        gramsPerUnit = 1000,
-        isWeighted = true,
-        weighStepGrams = 100,
-        priceRub = 179.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("огурцы")
-    ),
+    // Томаты (3 варианта)
+    MagnitSku("tomato_weighted", "tomato", "Томаты", "Томаты красные грунтовые свежие, весовые (1 кг)", "Фреш / Магнит", "🍅", 0xFFDC2626, "на вес", 1000, true, minPurchaseGrams = 150, weighStepGrams = 50, priceRub = 199.0, oldPriceRub = 239.0, discountPercent = 17, searchKeywords = listOf("томаты", "помидоры")),
+    MagnitSku("tomato_plum_500", "tomato", "Томаты", "Томаты сливовидные красные в лотке, 500 г", "Магнит Свежий", "🍅", 0xFFB91C1C, "500 г", 500, false, priceRub = 129.0, oldPriceRub = 149.0, discountPercent = 13, searchKeywords = listOf("томаты сливовидные")),
+    MagnitSku("tomato_cherry_250", "tomato", "Томаты", "Томаты Черри красные в стакане, 250 г", "Магнит Свежий", "🍒", 0xFFE11D48, "250 г", 250, false, priceRub = 119.0, searchKeywords = listOf("черри")),
 
-    MagnitSku(
-        skuId = "buckwheat_800",
-        ingredientSlot = "buckwheat",
-        baseIngredientName = "Гречка",
-        fullMagnitTitle = "Крупа гречневая ядрица быстроразваривающаяся, 800 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/buckwheat_800.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🤎",
-        unitLabel = "800 г",
-        gramsPerUnit = 800,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 74.0,
-        oldPriceRub = 89.0,
-        discountPercent = 17,
-        searchKeywords = listOf("гречка", "гречневая")
-    ),
-    MagnitSku(
-        skuId = "oats_400",
-        ingredientSlot = "oats",
-        baseIngredientName = "Овсянка",
-        fullMagnitTitle = "Хлопья овсяные «Геркулес» не требующие варки, 400 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/oats_400.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🥣",
-        unitLabel = "400 г",
-        gramsPerUnit = 400,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 52.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("овсяные", "геркулес")
-    ),
-    MagnitSku(
-        skuId = "peas_700",
-        ingredientSlot = "peas",
-        baseIngredientName = "Горох",
-        fullMagnitTitle = "Горох колотый шлифованный «Моя цена», 700 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/peas_700.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🟡",
-        unitLabel = "700 г",
-        gramsPerUnit = 700,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 59.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("горох")
-    ),
-    MagnitSku(
-        skuId = "pasta_450",
-        ingredientSlot = "pasta",
-        baseIngredientName = "Макароны",
-        fullMagnitTitle = "Макаронные изделия «Перья» из пшеницы, 450 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/pasta_450.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🍝",
-        unitLabel = "450 г",
-        gramsPerUnit = 450,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 64.0,
-        oldPriceRub = 76.0,
-        discountPercent = 16,
-        searchKeywords = listOf("макароны", "перья", "спирали")
-    ),
-    MagnitSku(
-        skuId = "pasta_spirals_450",
-        ingredientSlot = "pasta",
-        baseIngredientName = "Макароны",
-        fullMagnitTitle = "Макаронные изделия «Спирали» «Моя цена», 450 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/pasta_spirals_450.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🌀",
-        unitLabel = "450 г",
-        gramsPerUnit = 450,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 54.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("спирали")
-    ),
+    // Сыр (3 варианта)
+    MagnitSku("cheese_150", "cheese", "Сыр", "Сыр полутвёрдый «Российский» 50% «Магнит», 150 г", "Магнит", "🧀", 0xFFEAB308, "150 г", 150, false, priceRub = 139.0, oldPriceRub = 159.0, discountPercent = 13, searchKeywords = listOf("сыр российский", "сыр")),
+    MagnitSku("cheese_holland_200", "cheese", "Сыр", "Сыр полутвёрдый «Голландский» 45% «Магнит», 200 г", "Магнит", "🧀", 0xFFCA8A04, "200 г", 200, false, priceRub = 169.0, oldPriceRub = 195.0, discountPercent = 13, searchKeywords = listOf("сыр голландский")),
+    MagnitSku("cheese_myprice_150", "cheese", "Сыр", "Сыр полутвёрдый «Пошехонский» «Моя цена», 150 г", "Моя цена", "🧀", 0xFF65A30D, "150 г", 150, false, priceRub = 115.0, searchKeywords = listOf("пошехонский")),
 
-    MagnitSku(
-        skuId = "oil_900",
-        ingredientSlot = "oil",
-        baseIngredientName = "Масло",
-        fullMagnitTitle = "Масло подсолнечное рафинированное дезодорированное, 900 мл",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/oil_900.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🫗",
-        unitLabel = "900 мл",
-        gramsPerUnit = 900,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 115.0,
-        oldPriceRub = 135.0,
-        discountPercent = 15,
-        searchKeywords = listOf("масло подсолнечное", "подсолнечное")
-    ),
-    MagnitSku(
-        skuId = "salt_1000",
-        ingredientSlot = "salt",
-        baseIngredientName = "Соль",
-        fullMagnitTitle = "Соль пищевая выварочная экстра «Моя цена», 1 кг",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/salt_1000.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🧂",
-        unitLabel = "1 кг",
-        gramsPerUnit = 1000,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 22.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("соль")
-    ),
-    MagnitSku(
-        skuId = "pepper_20",
-        ingredientSlot = "pepper",
-        baseIngredientName = "Перец",
-        fullMagnitTitle = "Перец чёрный молотый в пакетике, 20 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/pepper_20.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🌶️",
-        unitLabel = "20 г",
-        gramsPerUnit = 20,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 34.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("перец молотый", "перец чёрный")
-    ),
+    // Масло (3 варианта)
+    MagnitSku("oil_900", "oil", "Масло", "Масло подсолнечное рафинированное «Магнит», 900 мл", "Магнит", "🫗", 0xFFD97706, "900 мл", 900, false, priceRub = 115.0, oldPriceRub = 135.0, discountPercent = 15, searchKeywords = listOf("масло подсолнечное", "подсолнечное")),
+    MagnitSku("oil_myprice_900", "oil", "Масло", "Масло подсолнечное рафинированное «Моя цена», 900 мл", "Моя цена", "🫗", 0xFF65A30D, "900 мл", 900, false, priceRub = 99.0, searchKeywords = listOf("масло моя цена")),
+    MagnitSku("oil_sloboda_1000", "oil", "Масло", "Масло подсолнечное «Слобода» рафинированное, 1 л", "Слобода", "🌻", 0xFF16A34A, "1 л", 1000, false, priceRub = 149.0, oldPriceRub = 179.0, discountPercent = 17, searchKeywords = listOf("слобода")),
 
-    MagnitSku(
-        skuId = "chicken_thigh_700",
-        ingredientSlot = "chicken_thigh",
-        baseIngredientName = "Куриное бедро",
-        fullMagnitTitle = "Бедро цыплёнка-бройлера охлаждённое в лотке, 700 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/chicken_thigh_700.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🍗",
-        unitLabel = "700 г",
-        gramsPerUnit = 700,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 215.0,
-        oldPriceRub = 249.0,
-        discountPercent = 14,
-        searchKeywords = listOf("бедро куриное", "курица")
-    ),
-    MagnitSku(
-        skuId = "chicken_fillet_600",
-        ingredientSlot = "chicken_fillet",
-        baseIngredientName = "Куриное филе",
-        fullMagnitTitle = "Филе грудки цыплёнка-бройлера охлаждённое, 600 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/chicken_fillet_600.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🥩",
-        unitLabel = "600 г",
-        gramsPerUnit = 600,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 249.0,
-        oldPriceRub = 279.0,
-        discountPercent = 11,
-        searchKeywords = listOf("филе куриное", "филе")
-    ),
-    MagnitSku(
-        skuId = "minced_meat_400",
-        ingredientSlot = "minced_meat",
-        baseIngredientName = "Фарш",
-        fullMagnitTitle = "Фарш мясной «Домашний» охлаждённый в лотке, 400 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/minced_meat_400.jpg",
-        brandTag = "Магнит Свежий",
-        badgeEmoji = "🍖",
-        unitLabel = "400 г",
-        gramsPerUnit = 400,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 189.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("фарш")
-    ),
-    MagnitSku(
-        skuId = "sausages_400",
-        ingredientSlot = "sausages",
-        baseIngredientName = "Сосиски",
-        fullMagnitTitle = "Сосиски варёные «Молочные» в вакуумной упаковке, 400 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/sausages_400.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🌭",
-        unitLabel = "400 г",
-        gramsPerUnit = 400,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 149.0,
-        oldPriceRub = 175.0,
-        discountPercent = 15,
-        searchKeywords = listOf("сосиски")
-    ),
+    // Картофель (2 варианта)
+    MagnitSku("potato_weighted", "potato", "Картофель", "Картофель продовольственный свежий, весовой (1 кг)", "Фреш / Магнит", "🥔", 0xFFA16207, "на вес", 1000, true, minPurchaseGrams = 200, weighStepGrams = 100, priceRub = 54.0, oldPriceRub = 64.0, discountPercent = 16, searchKeywords = listOf("картофель", "картошка")),
+    MagnitSku("potato_washed_2000", "potato", "Картофель", "Картофель мытый фасованный в сетке, 2 кг", "Магнит Свежий", "🥔", 0xFF854D0E, "2 кг", 2000, false, priceRub = 119.0, searchKeywords = listOf("картофель мытый")),
 
-    MagnitSku(
-        skuId = "milk_900",
-        ingredientSlot = "milk",
-        baseIngredientName = "Молоко",
-        fullMagnitTitle = "Молоко питьевое пастеризованное 2.5% «Моя цена», 900 мл",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/milk_900.jpg",
-        brandTag = "Моя цена",
-        badgeEmoji = "🥛",
-        unitLabel = "900 мл",
-        gramsPerUnit = 900,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 76.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("молоко")
-    ),
-    MagnitSku(
-        skuId = "cottage_cheese_200",
-        ingredientSlot = "cottage_cheese",
-        baseIngredientName = "Творог",
-        fullMagnitTitle = "Творог рассыпчатый 5% в брикете, 200 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/cottage_cheese_200.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🧀",
-        unitLabel = "200 г",
-        gramsPerUnit = 200,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 88.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("творог")
-    ),
-    MagnitSku(
-        skuId = "cheese_150",
-        ingredientSlot = "cheese",
-        baseIngredientName = "Сыр",
-        fullMagnitTitle = "Сыр полутвёрдый «Российский» 50% нарезка/брусок, 150 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/cheese_150.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🧀",
-        unitLabel = "150 г",
-        gramsPerUnit = 150,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 139.0,
-        oldPriceRub = 159.0,
-        discountPercent = 13,
-        searchKeywords = listOf("сыр")
-    ),
-    MagnitSku(
-        skuId = "bread_400",
-        ingredientSlot = "bread",
-        baseIngredientName = "Хлеб",
-        fullMagnitTitle = "Хлеб пшеничный из муки высшего сорта нарезной, 400 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/bread_400.jpg",
-        brandTag = "Пекарня Магнит",
-        badgeEmoji = "🍞",
-        unitLabel = "400 г",
-        gramsPerUnit = 400,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 44.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("хлеб")
-    ),
-    MagnitSku(
-        skuId = "tomato_paste_250",
-        ingredientSlot = "tomato_paste",
-        baseIngredientName = "Томатная паста",
-        fullMagnitTitle = "Паста томатная концентрированная 25% в банке, 250 г",
-        imageUrl = "https://cdn.magnit.ru/img/catalog/tomato_paste_250.jpg",
-        brandTag = "Магнит",
-        badgeEmoji = "🥫",
-        unitLabel = "250 г",
-        gramsPerUnit = 250,
-        isWeighted = false,
-        weighStepGrams = 0,
-        priceRub = 78.0,
-        oldPriceRub = null,
-        discountPercent = null,
-        searchKeywords = listOf("томатная паста")
-    )
+    // Лук (2 варианта)
+    MagnitSku("onion_weighted", "onion", "Лук", "Лук репчатый свежий урожай, весовой (1 кг)", "Фреш / Магнит", "🧅", 0xFFB45309, "на вес", 1000, true, minPurchaseGrams = 100, weighStepGrams = 50, priceRub = 42.0, searchKeywords = listOf("лук")),
+    MagnitSku("onion_red_500", "onion", "Лук", "Лук красный салатный в сетке, 500 г", "Магнит Свежий", "🧅", 0xFF9333EA, "500 г", 500, false, priceRub = 59.0, searchKeywords = listOf("лук красный")),
+
+    // Морковь (2 варианта)
+    MagnitSku("carrot_weighted", "carrot", "Морковь", "Морковь столовая мытая, весовая (1 кг)", "Фреш / Магнит", "🥕", 0xFFEA580C, "на вес", 1000, true, minPurchaseGrams = 100, weighStepGrams = 50, priceRub = 46.0, oldPriceRub = 55.0, discountPercent = 16, searchKeywords = listOf("морковь")),
+    MagnitSku("carrot_pack_1000", "carrot", "Морковь", "Морковь мытая в пакете «Магнит Свежий», 1 кг", "Магнит Свежий", "🥕", 0xFFC2410C, "1 кг", 1000, false, priceRub = 58.0, searchKeywords = listOf("морковь в пакете")),
+
+    // Капуста (2 варианта)
+    MagnitSku("cabbage_weighted", "cabbage", "Капуста", "Капуста белокочанная свежая, весовая (1 кг)", "Фреш / Магнит", "🥬", 0xFF16A34A, "на вес", 1000, true, minPurchaseGrams = 300, weighStepGrams = 100, priceRub = 39.0, searchKeywords = listOf("капуста")),
+    MagnitSku("cabbage_peking_weighted", "cabbage", "Капуста", "Капуста пекинская свежая, весовая (1 кг)", "Фреш / Магнит", "🥬", 0xFF22C55E, "на вес", 1000, true, minPurchaseGrams = 300, weighStepGrams = 100, priceRub = 99.0, oldPriceRub = 119.0, discountPercent = 17, searchKeywords = listOf("капуста пекинская")),
+
+    // Огурцы (2 варианта)
+    MagnitSku("cucumber_weighted", "cucumber", "Огурцы", "Огурцы среднеплодные гладкие, весовые (1 кг)", "Фреш / Магнит", "🥒", 0xFF15803D, "на вес", 1000, true, minPurchaseGrams = 150, weighStepGrams = 50, priceRub = 179.0, searchKeywords = listOf("огурцы")),
+    MagnitSku("cucumber_short_450", "cucumber", "Огурцы", "Огурцы короткоплодные пупырчатые в лотке, 450 г", "Магнит Свежий", "🥒", 0xFF166534, "450 г", 450, false, priceRub = 109.0, oldPriceRub = 129.0, discountPercent = 16, searchKeywords = listOf("огурцы короткоплодные")),
+
+    // Гречка (2 варианта)
+    MagnitSku("buckwheat_800", "buckwheat", "Гречка", "Крупа гречневая ядрица «Моя цена», 800 г", "Моя цена", "🤎", 0xFF78350F, "800 г", 800, false, priceRub = 74.0, oldPriceRub = 89.0, discountPercent = 17, searchKeywords = listOf("гречка", "гречневая")),
+    MagnitSku("buckwheat_magnit_800", "buckwheat", "Гречка", "Крупа гречневая ядрица экстра «Магнит», 800 г", "Магнит", "🤎", 0xFF92400E, "800 г", 800, false, priceRub = 89.0, searchKeywords = listOf("гречка экстра")),
+
+    // Овсянка (2 варианта)
+    MagnitSku("oats_400", "oats", "Овсянка", "Хлопья овсяные «Геркулес» «Магнит», 400 г", "Магнит", "🥣", 0xFFD97706, "400 г", 400, false, priceRub = 52.0, searchKeywords = listOf("овсяные", "геркулес")),
+    MagnitSku("oats_myprice_400", "oats", "Овсянка", "Хлопья овсяные «Моя цена», 400 г", "Моя цена", "🥣", 0xFF65A30D, "400 г", 400, false, priceRub = 39.0, searchKeywords = listOf("овсяные моя цена")),
+
+    // Горох (2 варианта)
+    MagnitSku("peas_700", "peas", "Горох", "Горох колотый шлифованный «Моя цена», 700 г", "Моя цена", "🟡", 0xFFCA8A04, "700 г", 700, false, priceRub = 59.0, searchKeywords = listOf("горох")),
+    MagnitSku("peas_magnit_800", "peas", "Горох", "Горох жёлтый колотый «Магнит», 800 г", "Магнит", "🟡", 0xFFEAB308, "800 г", 800, false, priceRub = 69.0, searchKeywords = listOf("горох жёлтый")),
+
+    // Макароны (3 варианта)
+    MagnitSku("pasta_450", "pasta", "Макароны", "Макаронные изделия «Перья» «Магнит», 450 г", "Магнит", "🍝", 0xFFD97706, "450 г", 450, false, priceRub = 64.0, oldPriceRub = 76.0, discountPercent = 16, searchKeywords = listOf("макароны", "перья")),
+    MagnitSku("pasta_spirals_450", "pasta", "Макароны", "Макаронные изделия «Спирали» «Моя цена», 450 г", "Моя цена", "🌀", 0xFF65A30D, "450 г", 450, false, priceRub = 49.0, searchKeywords = listOf("спирали")),
+    MagnitSku("pasta_makfa_450", "pasta", "Макароны", "Макаронные изделия «Макфа» витки, 450 г", "Макфа", "🍝", 0xFFDC2626, "450 г", 450, false, priceRub = 79.0, oldPriceRub = 95.0, discountPercent = 17, searchKeywords = listOf("макфа")),
+
+    // Соль и Перец (по 2 варианта)
+    MagnitSku("salt_1000", "salt", "Соль", "Соль пищевая выварочная «Моя цена», 1 кг", "Моя цена", "🧂", 0xFF475569, "1 кг", 1000, false, priceRub = 22.0, searchKeywords = listOf("соль")),
+    MagnitSku("salt_iodized_1000", "salt", "Соль", "Соль пищевая йодированная «Магнит», 1 кг", "Магнит", "🧂", 0xFF0284C7, "1 кг", 1000, false, priceRub = 29.0, searchKeywords = listOf("соль йодированная")),
+    MagnitSku("pepper_20", "pepper", "Перец", "Перец чёрный молотый «Магнит», 20 г", "Магнит", "🌶️", 0xFF334155, "20 г", 20, false, priceRub = 34.0, searchKeywords = listOf("перец молотый", "перец чёрный")),
+    MagnitSku("pepper_myprice_20", "pepper", "Перец", "Перец чёрный молотый «Моя цена», 20 г", "Моя цена", "🌶️", 0xFF65A30D, "20 г", 20, false, priceRub = 24.0, searchKeywords = listOf("перец моя цена")),
+
+    // Курица, фарш и сосиски (по 2-3 варианта)
+    MagnitSku("chicken_thigh_700", "chicken_thigh", "Куриное бедро", "Бедро цыплёнка-бройлера охлаждённое «Магнит Свежий», 700 г", "Магнит Свежий", "🍗", 0xFFEA580C, "700 г", 700, false, priceRub = 215.0, oldPriceRub = 249.0, discountPercent = 14, searchKeywords = listOf("бедро куриное", "курица")),
+    MagnitSku("chicken_thigh_fillet_650", "chicken_thigh", "Куриное бедро", "Филе бедра цыплёнка без кости «Петелинка», 650 г", "Петелинка", "🍗", 0xFFDC2626, "650 г", 650, false, priceRub = 259.0, oldPriceRub = 299.0, discountPercent = 13, searchKeywords = listOf("филе бедра")),
+    MagnitSku("chicken_fillet_600", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка охлаждённое «Магнит Свежий», 600 г", "Магнит Свежий", "🥩", 0xFFE11D48, "600 г", 600, false, priceRub = 249.0, oldPriceRub = 279.0, discountPercent = 11, searchKeywords = listOf("филе куриное", "филе")),
+    MagnitSku("chicken_fillet_petelinka_700", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка «Петелинка», 700 г", "Петелинка", "🥩", 0xFFBE123C, "700 г", 700, false, priceRub = 289.0, oldPriceRub = 329.0, discountPercent = 12, searchKeywords = listOf("петелинка филе")),
+    MagnitSku("minced_meat_400", "minced_meat", "Фарш", "Фарш мясной «Домашний» охлаждённый «Магнит Свежий», 400 г", "Магнит Свежий", "🍖", 0xFFB91C1C, "400 г", 400, false, priceRub = 189.0, searchKeywords = listOf("фарш")),
+    MagnitSku("minced_chicken_400", "minced_meat", "Фарш", "Фарш из филе куриной грудки «Магнит Свежий», 400 г", "Магнит Свежий", "🍖", 0xFFEA580C, "400 г", 400, false, priceRub = 159.0, oldPriceRub = 185.0, discountPercent = 14, searchKeywords = listOf("фарш куриный")),
+    MagnitSku("sausages_400", "sausages", "Сосиски", "Сосиски варёные «Молочные» «Магнит», 400 г", "Магнит", "🌭", 0xFFDC2626, "400 г", 400, false, priceRub = 149.0, oldPriceRub = 175.0, discountPercent = 15, searchKeywords = listOf("сосиски")),
+    MagnitSku("sausages_myprice_400", "sausages", "Сосиски", "Сосиски «Классические» «Моя цена», 400 г", "Моя цена", "🌭", 0xFF65A30D, "400 г", 400, false, priceRub = 109.0, searchKeywords = listOf("сосиски моя цена")),
+
+    // Молоко, творог, хлеб, томатная паста (по 2 варианта)
+    MagnitSku("milk_900", "milk", "Молоко", "Молоко пастеризованное 2.5% «Моя цена», 900 мл", "Моя цена", "🥛", 0xFF0284C7, "900 мл", 900, false, priceRub = 76.0, searchKeywords = listOf("молоко")),
+    MagnitSku("milk_32_900", "milk", "Молоко", "Молоко ультрапастеризованное 3.2% «Магнит», 950 мл", "Магнит", "🥛", 0xFF1D4ED8, "950 мл", 950, false, priceRub = 89.0, oldPriceRub = 104.0, discountPercent = 14, searchKeywords = listOf("молоко 3.2")),
+    MagnitSku("cottage_cheese_200", "cottage_cheese", "Творог", "Творог рассыпчатый 5% «Магнит», 200 г", "Магнит", "🧀", 0xFF0369A1, "200 г", 200, false, priceRub = 88.0, searchKeywords = listOf("творог")),
+    MagnitSku("cottage_cheese_9_200", "cottage_cheese", "Творог", "Творог 9% «Моя цена», 200 г", "Моя цена", "🧀", 0xFF65A30D, "200 г", 200, false, priceRub = 79.0, searchKeywords = listOf("творог 9%")),
+    MagnitSku("bread_400", "bread", "Хлеб", "Хлеб пшеничный нарезной «Пекарня Магнит», 400 г", "Пекарня Магнит", "🍞", 0xFFB45309, "400 г", 400, false, priceRub = 44.0, searchKeywords = listOf("хлеб")),
+    MagnitSku("bread_rye_350", "bread", "Хлеб", "Хлеб ржано-пшеничный «Дарницкий» нарезка, 350 г", "Магнит", "🍞", 0xFF78350F, "350 г", 350, false, priceRub = 41.0, searchKeywords = listOf("дарницкий")),
+    MagnitSku("tomato_paste_250", "tomato_paste", "Томатная паста", "Паста томатная 25% «Магнит», 250 г", "Магнит", "🥫", 0xFFDC2626, "250 г", 250, false, priceRub = 78.0, searchKeywords = listOf("томатная паста")),
+    MagnitSku("tomato_paste_140", "tomato_paste", "Томатная паста", "Паста томатная «Помидорка» 25%, 140 г", "Помидорка", "🥫", 0xFFB91C1C, "140 г", 140, false, priceRub = 64.0, oldPriceRub = 76.0, discountPercent = 16, searchKeywords = listOf("помидорка"))
 )
 
 private data class DishBaseTemplate(
@@ -2409,7 +2088,7 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
     val validSlots = skus.map { it.ingredientSlot }.toSet()
 
     val bases = listOf(
-        DishBaseTemplate("Гречка", "rice", "Сытное", 30, 120, "Промойте крупу и сварите до рассыпчатости в подсоленной воде (1:2)."),
+        DishBaseTemplate("Гречка", "buckwheat", "Сытное", 30, 120, "Промойте крупу и сварите до рассыпчатости в подсоленной воде (1:2)."),
         DishBaseTemplate("Рис", "rice", "Сытное", 28, 120, "Промойте рис до прозрачной воды и томите под крышкой до готовности."),
         DishBaseTemplate("Макароны", "pasta", "Быстрое", 20, 130, "Отварите макароны в кипящей подсоленной воде до состояния al dente."),
         DishBaseTemplate("Картофель", "potato", "Сытное", 35, 220, "Очистите картофель, нарежьте ровными кусочками и обжарьте или отварите."),
@@ -2460,8 +2139,7 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                     }
                 }
 
-                val actualMainSlot = if (b.baseName == "Гречка") "buckwheat" else b.mainSlot
-                addIng(actualMainSlot, b.baseGrams)
+                addIng(b.mainSlot, b.baseGrams)
                 if (p.slot != null && p.grams > 0) {
                     addIng(p.slot, p.grams)
                 }
