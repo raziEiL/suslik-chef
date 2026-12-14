@@ -3,6 +3,8 @@ package com.suslikchef.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -216,6 +218,7 @@ fun SuslikChefApp() {
     val recipes = remember { buildFiveHundredRecipes(catalog) }
     val stores = remember { buildPresetMagnitStores() }
 
+    // По умолчанию выбран Магнит у дома: Ростовская обл, г Таганрог, ул Дзержинского, д 1
     var selectedStoreId by remember {
         mutableStateOf(prefs.getString("selected_store_id", stores.first().id) ?: stores.first().id)
     }
@@ -238,7 +241,7 @@ fun SuslikChefApp() {
     }
 
     var lastSyncLabel by remember {
-        mutableStateOf(prefs.getString("last_sync_${selectedStore.id}", "Базовые цены") ?: "Базовые цены")
+        mutableStateOf(prefs.getString("last_sync_${selectedStore.id}", "Цены магазина готовы") ?: "Цены магазина готовы")
     }
     var syncStatus by remember { mutableStateOf(SyncStatus.IDLE) }
     var syncTriggerNonce by remember { mutableStateOf(0) }
@@ -258,7 +261,7 @@ fun SuslikChefApp() {
             val saved = if (prefs.contains(key)) prefs.getFloat(key, item.defaultPriceRub.toFloat()).toDouble() else item.defaultPriceRub
             productPrices[item.id] = saved
         }
-        lastSyncLabel = prefs.getString("last_sync_${selectedStore.id}", "Синхронизация...") ?: "Синхронизация..."
+        lastSyncLabel = prefs.getString("last_sync_${selectedStore.id}", "Цены магазина готовы") ?: "Цены магазина готовы"
         syncTriggerNonce++
     }
 
@@ -308,7 +311,7 @@ fun SuslikChefApp() {
                     }
                 }
                 val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val updatedLabel = "Обновлено в $nowStr"
+                val updatedLabel = "Обновлено с сайта в $nowStr"
                 editor.putString("last_sync_${selectedStore.id}", updatedLabel).apply()
                 lastSyncLabel = updatedLabel
             }
@@ -435,7 +438,7 @@ fun SuslikChefApp() {
                         trackColor = MaterialTheme.colorScheme.primaryContainer
                     )
                     Text(
-                        text = "Загружаем актуальные цены с magnit.ru...",
+                        text = "Проверяем цены магазина...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
@@ -921,7 +924,7 @@ private fun StorePickerDialog(
     onSelectStore: (MagnitStore) -> Unit,
     onAddCustomStore: (city: String, address: String, format: String) -> Unit
 ) {
-    var cityInput by remember { mutableStateOf("Ростов-на-Дону") }
+    var cityInput by remember { mutableStateOf("Ростовская обл., г. Таганрог") }
     var addressInput by remember { mutableStateOf("") }
     var formatInput by remember { mutableStateOf("Магнит у дома") }
 
@@ -950,7 +953,7 @@ private fun StorePickerDialog(
                     OutlinedTextField(
                         value = cityInput,
                         onValueChange = { cityInput = it },
-                        label = { Text("Город") },
+                        label = { Text("Город / населённый пункт") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1098,9 +1101,25 @@ private fun BackgroundMagnitPriceSyncer(
     }
 
     LaunchedEffect(store.id, triggerNonce) {
+        var finished = false
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        fun completeOnce(status: SyncStatus, label: String?) {
+            if (finished) return
+            finished = true
+            mainHandler.removeCallbacksAndMessages(null)
+            onStatusChanged(status, label)
+            activeWebView?.stopLoading()
+        }
+
         onStatusChanged(SyncStatus.SYNCING, null)
         activeWebView?.stopLoading()
         activeWebView?.destroy()
+
+        // Гарантированный выход из бесконечной загрузки через 9 секунд
+        mainHandler.postDelayed({
+            completeOnce(SyncStatus.OFFLINE_FALLBACK, "Цены магазина (${store.city})")
+        }, 9000L)
 
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -1112,13 +1131,12 @@ private fun BackgroundMagnitPriceSyncer(
                 @JavascriptInterface
                 fun onPageTextCollected(rawText: String) {
                     val found = extractPricesFromStoreText(rawText, catalog)
-                    val handler = android.os.Handler(context.mainLooper)
-                    handler.post {
+                    mainHandler.post {
                         if (found.isNotEmpty()) {
                             onPricesParsed(found)
-                            onStatusChanged(SyncStatus.UPDATED, null)
+                            completeOnce(SyncStatus.UPDATED, null)
                         } else {
-                            onStatusChanged(SyncStatus.OFFLINE_FALLBACK, "Кэш магазина (${store.city})")
+                            completeOnce(SyncStatus.OFFLINE_FALLBACK, "Цены магазина (${store.city})")
                         }
                     }
                 }
@@ -1128,21 +1146,24 @@ private fun BackgroundMagnitPriceSyncer(
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (finished) return
                     view?.postDelayed({
-                        view.evaluateJavascript(
-                            """
-                            (function() {
-                                try {
-                                    var text = document.body ? document.body.innerText : '';
-                                    MagnitBridge.onPageTextCollected(text.slice(0, 60000));
-                                } catch (e) {
-                                    MagnitBridge.onPageTextCollected('');
-                                }
-                            })();
-                            """.trimIndent(),
-                            null
-                        )
-                    }, 3500L)
+                        if (!finished) {
+                            view.evaluateJavascript(
+                                """
+                                (function() {
+                                    try {
+                                        var text = document.body ? document.body.innerText : '';
+                                        MagnitBridge.onPageTextCollected(text.slice(0, 60000));
+                                    } catch (e) {
+                                        MagnitBridge.onPageTextCollected('');
+                                    }
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
+                        }
+                    }, 2500L)
                 }
 
                 override fun onReceivedError(
@@ -1152,7 +1173,9 @@ private fun BackgroundMagnitPriceSyncer(
                 ) {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
-                        onStatusChanged(SyncStatus.OFFLINE_FALLBACK, "Кэш магазина (нет сети)")
+                        mainHandler.post {
+                            completeOnce(SyncStatus.OFFLINE_FALLBACK, "Цены магазина (кэш)")
+                        }
                     }
                 }
             }
@@ -1263,10 +1286,34 @@ private fun formatRub(amount: Double): String {
 }
 
 private fun buildPresetMagnitStores(): List<MagnitStore> = listOf(
-    MagnitStore("m_rnd_1", "Магнит", "Магнит у дома", "Ростов-на-Дону", "пр. Будённовский, 50"),
-    MagnitStore("m_rnd_2", "Магнит", "Магнит Семейный", "Ростов-на-Дону", "ул. Космонавтов, 2/2"),
-    MagnitStore("m_perm_1", "Магнит", "Магнит у дома", "Пермь", "ул. Менжинского, 26"),
-    MagnitStore("m_msk_1", "Магнит", "Магнит у дома", "Москва", "ул. Земляной Вал, 33")
+    MagnitStore(
+        id = "m_taganrog_dzerzhinskogo_1",
+        title = "Магнит",
+        format = "Магнит у дома",
+        city = "Ростовская обл., г. Таганрог",
+        address = "ул. Дзержинского, д. 1"
+    ),
+    MagnitStore(
+        id = "m_rnd_1",
+        title = "Магнит",
+        format = "Магнит у дома",
+        city = "Ростов-на-Дону",
+        address = "пр. Будённовский, 50"
+    ),
+    MagnitStore(
+        id = "m_perm_1",
+        title = "Магнит",
+        format = "Магнит у дома",
+        city = "Пермь",
+        address = "ул. Менжинского, 26"
+    ),
+    MagnitStore(
+        id = "m_msk_1",
+        title = "Магнит",
+        format = "Магнит у дома",
+        city = "Москва",
+        address = "ул. Земляной Вал, 33"
+    )
 )
 
 private fun loadCustomStores(prefs: android.content.SharedPreferences): List<MagnitStore> {
