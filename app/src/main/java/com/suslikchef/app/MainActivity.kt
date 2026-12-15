@@ -2,6 +2,7 @@ package com.suslikchef.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -35,7 +37,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -43,7 +44,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +79,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +95,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -255,11 +258,36 @@ private fun servingLabel(count: Int): String = when (count) {
     else -> "$count порций"
 }
 
+private fun loadAppAvatarBitmap(context: Context): ImageBitmap? {
+    val resId = context.resources.getIdentifier("ic_suslik_chef", "drawable", context.packageName)
+    if (resId != 0) {
+        BitmapFactory.decodeResource(context.resources, resId)?.let { return it.asImageBitmap() }
+    }
+    val candidatePaths = listOf(
+        "1797369245083.png",
+        "ic_suslik_chef.png"
+    )
+    for (name in candidatePaths) {
+        try {
+            context.assets.open(name).use { stream ->
+                BitmapFactory.decodeStream(stream)?.let { return it.asImageBitmap() }
+            }
+        } catch (_: Exception) {
+        }
+        val file = File(context.filesDir, name)
+        if (file.exists()) {
+            BitmapFactory.decodeFile(file.absolutePath)?.let { return it.asImageBitmap() }
+        }
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SuslikChefApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("suslik_chef_prefs", Context.MODE_PRIVATE) }
+    val avatarBitmap = remember { loadAppAvatarBitmap(context) }
 
     val allSkus = remember { buildMagnitSkusCatalog() }
     val recipes = remember { buildFiveHundredRecipes(allSkus) }
@@ -454,20 +482,10 @@ fun SuslikChefApp() {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                        SuslikChefAvatarBadge(
+                            avatarBitmap = avatarBitmap,
+                            sizeDp = 42
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
@@ -1003,70 +1021,75 @@ fun SuslikChefApp() {
 }
 
 @Composable
-private fun DishArtworkBanner(recipe: RecipeItem, servings: Int) {
-    val accent = Color(recipe.dishAccentHex)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(92.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.30f),
-                        accent.copy(alpha = 0.14f),
-                        MaterialTheme.colorScheme.surfaceVariant
-                    )
-                )
+private fun SuslikChefAvatarBadge(
+    avatarBitmap: ImageBitmap?,
+    sizeDp: Int
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        modifier = Modifier.size(sizeDp.dp)
+    ) {
+        if (avatarBitmap != null) {
+            Image(
+                bitmap = avatarBitmap,
+                contentDescription = "Суслик шеф",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = "👨‍🍳",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DishArtworkBanner(recipe: RecipeItem) {
+    val accent = Color(recipe.dishAccentHex)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = accent.copy(alpha = 0.22f),
+                modifier = Modifier.size(56.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                    modifier = Modifier.size(64.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = recipe.dishEmoji,
-                            style = MaterialTheme.typography.headlineMedium
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = accent.copy(alpha = 0.22f)
-                    ) {
-                        Text(
-                            text = "${recipe.category} • ${recipe.dishBadge}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
+                Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = "~${recipe.cookMinutes} мин • ${servingLabel(servings)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        text = recipe.dishEmoji,
+                        style = MaterialTheme.typography.headlineSmall
                     )
                 }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = recipe.dishBadge,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${recipe.category} • ~${recipe.cookMinutes} мин",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -1164,7 +1187,7 @@ private fun DishOptionCard(
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            DishArtworkBanner(recipe = option.recipe, servings = option.servings)
+            DishArtworkBanner(recipe = option.recipe)
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1182,8 +1205,8 @@ private fun DishOptionCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${formatRub(option.totalCheckRub)} ₽",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Цена: ${formatRub(option.totalCheckRub)} ₽",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         softWrap = false,
@@ -1246,7 +1269,6 @@ private fun FullScreenRecipeAndBasket(
     onSelectVariantForSlot: (String) -> Unit,
     onEditSkuPrice: (MagnitSku) -> Unit
 ) {
-    val inBasketIds = remember { mutableStateMapOf<String, Boolean>() }
     val removedSlots = remember { mutableStateListOf<String>() }
 
     val activeIngredients = remember(recipe.ingredients, removedSlots.toList()) {
@@ -1381,7 +1403,7 @@ private fun FullScreenRecipeAndBasket(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    DishArtworkBanner(recipe = recipe, servings = servings)
+                    DishArtworkBanner(recipe = recipe)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = recipeIngredientsSummary,
@@ -1410,15 +1432,10 @@ private fun FullScreenRecipeAndBasket(
                 }
 
                 items(items, key = { it.sku.skuId }) { line ->
-                    val inBasket = inBasketIds[line.sku.skuId] == true
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(
-                            1.dp,
-                            if (inBasket) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline
-                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -1492,29 +1509,16 @@ private fun FullScreenRecipeAndBasket(
                                             maxLines = 1
                                         )
                                     }
-                                    Row {
-                                        IconButton(
-                                            onClick = { onEditSkuPrice(line.sku) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Edit,
-                                                contentDescription = "Поправить цену",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { removedSlots.add(line.sku.ingredientSlot) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Удалить товар",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                                    IconButton(
+                                        onClick = { onEditSkuPrice(line.sku) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Поправить цену",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
                                 }
                             }
@@ -1572,35 +1576,6 @@ private fun FullScreenRecipeAndBasket(
 
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (inBasket) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .clickable { inBasketIds[line.sku.skuId] = !inBasket }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (inBasket) Icons.Default.Check else Icons.Default.ShoppingCart,
-                                            contentDescription = null,
-                                            tint = if (inBasket) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (inBasket) "В корзине" else "В корзину",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     modifier = Modifier
@@ -1612,7 +1587,7 @@ private fun FullScreenRecipeAndBasket(
                                             imageVector = Icons.Default.Delete,
                                             contentDescription = "Удалить товар",
                                             tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -2218,7 +2193,7 @@ private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
 
     MagnitSku("tomato_weighted", "tomato", "Томаты", "Томаты красные грунтовые свежие, весовые (1 кг)", "Фреш / Магнит", "🍅", 0xFFDC2626, "на вес", 1000, true, minPurchaseGrams = 150, weighStepGrams = 50, priceRub = 199.0, oldPriceRub = 239.0, discountPercent = 17, searchKeywords = listOf("томаты", "помидоры")),
     MagnitSku("tomato_plum_500", "tomato", "Томаты", "Томаты сливовидные красные в лотке, 500 г", "Магнит Свежий", "🍅", 0xFFB91C1C, "500 г", 500, false, priceRub = 129.0, oldPriceRub = 149.0, discountPercent = 13, searchKeywords = listOf("томаты сливовидные")),
-    MagnitSku("tomato_cherry_250", "tomato", "Томаты", "Томаты Черри красные в стакане, 250 г", "Магнит Свежий", "🍒", 0xFFE11D48, "250 г", 250, false, priceRub = 119.0, searchKeywords = listOf("черри")),
+    MagnitSku("tomato_cherry_250", "tomato", "Томаты", "Томаты Черри красные в стакане, 250 г", "Магнит Свежий", "🍒", 0xFFE11D48, "250 г", 250, false, priceRub = 119.0, oldPriceRub = 139.0, discountPercent = 14, searchKeywords = listOf("черри")),
 
     MagnitSku("cheese_150", "cheese", "Сыр", "Сыр полутвёрдый «Российский» 50% «Магнит», 150 г", "Магнит", "🧀", 0xFFEAB308, "150 г", 150, false, priceRub = 139.0, oldPriceRub = 159.0, discountPercent = 13, searchKeywords = listOf("сыр российский", "сыр")),
     MagnitSku("cheese_holland_200", "cheese", "Сыр", "Сыр полутвёрдый «Голландский» 45% «Магнит», 200 г", "Магнит", "🧀", 0xFFCA8A04, "200 г", 200, false, priceRub = 169.0, oldPriceRub = 195.0, discountPercent = 13, searchKeywords = listOf("сыр голландский")),
