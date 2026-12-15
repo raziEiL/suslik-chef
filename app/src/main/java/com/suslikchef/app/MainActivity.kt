@@ -217,7 +217,6 @@ data class CalculatedDishOption(
     val totalCheckRub: Double,
     val totalPortionRub: Double,
     val pricePerServingRub: Double,
-    val changeRub: Double,
     val items: List<CalculatedLineItem>
 )
 
@@ -391,7 +390,7 @@ fun SuslikChefApp() {
                 DishSortOrder.CHEAP_FIRST -> allMatching.sortedBy { it.totalCheckRub }
                 DishSortOrder.DEFAULT_ORDER -> allMatching
             }
-            sorted.take(200)
+            sorted.take(250)
         }
     }
 
@@ -934,7 +933,7 @@ fun SuslikChefApp() {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "Чек: ${formatRub(actualPrice)} ₽",
+                                        text = "${formatRub(actualPrice)} ₽",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1004,7 +1003,7 @@ fun SuslikChefApp() {
 }
 
 @Composable
-private fun DishArtworkBanner(recipe: RecipeItem) {
+private fun DishArtworkBanner(recipe: RecipeItem, servings: Int) {
     val accent = Color(recipe.dishAccentHex)
     Box(
         modifier = Modifier
@@ -1050,19 +1049,22 @@ private fun DishArtworkBanner(recipe: RecipeItem) {
                         color = accent.copy(alpha = 0.22f)
                     ) {
                         Text(
-                            text = recipe.dishBadge,
+                            text = "${recipe.category} • ${recipe.dishBadge}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Готовится ~${recipe.cookMinutes} мин",
+                        text = "~${recipe.cookMinutes} мин • ${servingLabel(servings)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }
@@ -1162,7 +1164,7 @@ private fun DishOptionCard(
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            DishArtworkBanner(recipe = option.recipe)
+            DishArtworkBanner(recipe = option.recipe, servings = option.servings)
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1171,23 +1173,16 @@ private fun DishOptionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${option.recipe.category} • ~${option.recipe.cookMinutes} мин • ${servingLabel(option.servings)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = option.recipe.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Text(
+                    text = option.recipe.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "Чек: ${formatRub(option.totalCheckRub)} ₽",
+                        text = "${formatRub(option.totalCheckRub)} ₽",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1212,29 +1207,15 @@ private fun DishOptionCard(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Расход на ${servingLabel(option.servings)}: ~${formatRub(option.totalPortionRub)} ₽",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        softWrap = false,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "Сдача: ${formatRub(option.changeRub)} ₽",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        softWrap = false,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = "Расход на ${servingLabel(option.servings)}: ~${formatRub(option.totalPortionRub)} ₽",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1265,7 +1246,7 @@ private fun FullScreenRecipeAndBasket(
     onSelectVariantForSlot: (String) -> Unit,
     onEditSkuPrice: (MagnitSku) -> Unit
 ) {
-    val checkedIds = remember { mutableStateMapOf<String, Boolean>() }
+    val inBasketIds = remember { mutableStateMapOf<String, Boolean>() }
     val removedSlots = remember { mutableStateListOf<String>() }
 
     val activeIngredients = remember(recipe.ingredients, removedSlots.toList()) {
@@ -1295,7 +1276,6 @@ private fun FullScreenRecipeAndBasket(
     val totalCheckRub = liveOption?.totalCheckRub ?: 0.0
     val totalPortionRub = liveOption?.totalPortionRub ?: 0.0
     val pricePerServingRub = liveOption?.pricePerServingRub ?: 0.0
-    val changeRub = max(0.0, budgetRub - totalCheckRub)
 
     val recipeIngredientsSummary = remember(items) {
         if (items.isEmpty()) "Все товары из корзины убраны"
@@ -1336,7 +1316,7 @@ private fun FullScreenRecipeAndBasket(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Чек: ${formatRub(totalCheckRub)} ₽ • 1 порция: ~${formatRub(pricePerServingRub)} ₽ • ${servingLabel(servings)}",
+                                text = "Магнит: ${formatRub(totalCheckRub)} ₽ • 1 порция: ~${formatRub(pricePerServingRub)} ₽ • ${servingLabel(servings)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1361,27 +1341,33 @@ private fun FullScreenRecipeAndBasket(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Чек на кассе: ${formatRub(totalCheckRub)} ₽",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Порция: ~${formatRub(pricePerServingRub)} ₽ (${servingLabel(servings)}: ~${formatRub(totalPortionRub)} ₽) • Сдача: ${formatRub(changeRub)} ₽",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Порция: ~${formatRub(pricePerServingRub)} ₽ (${servingLabel(servings)}: ~${formatRub(totalPortionRub)} ₽)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = onClose,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Text("Готово")
+                            Text("Готово", maxLines = 1)
                         }
                     }
                 }
@@ -1395,7 +1381,7 @@ private fun FullScreenRecipeAndBasket(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    DishArtworkBanner(recipe = recipe)
+                    DishArtworkBanner(recipe = recipe, servings = servings)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = recipeIngredientsSummary,
@@ -1424,13 +1410,13 @@ private fun FullScreenRecipeAndBasket(
                 }
 
                 items(items, key = { it.sku.skuId }) { line ->
-                    val isChecked = checkedIds[line.sku.skuId] == true
+                    val inBasket = inBasketIds[line.sku.skuId] == true
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(
                             1.dp,
-                            if (isChecked) MaterialTheme.colorScheme.primary
+                            if (inBasket) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier.fillMaxWidth()
@@ -1489,18 +1475,10 @@ private fun FullScreenRecipeAndBasket(
 
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "Чек: ${formatRub(line.lineCheckTotalRub)} ₽",
+                                        text = "${formatRub(line.lineCheckTotalRub)} ₽",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        softWrap = false,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = "Порция: ~${formatRub(line.linePortionTotalRub)} ₽",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
                                         softWrap = false,
                                         maxLines = 1
                                     )
@@ -1532,7 +1510,7 @@ private fun FullScreenRecipeAndBasket(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
-                                                contentDescription = "Удалить товар из корзины",
+                                                contentDescription = "Удалить товар",
                                                 tint = MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.size(18.dp)
                                             )
@@ -1594,29 +1572,47 @@ private fun FullScreenRecipeAndBasket(
 
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (isChecked) MaterialTheme.colorScheme.primaryContainer
+                                    color = if (inBasket) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceVariant,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     modifier = Modifier
                                         .height(40.dp)
-                                        .clickable { checkedIds[line.sku.skuId] = !isChecked }
+                                        .clickable { inBasketIds[line.sku.skuId] = !inBasket }
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 10.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Check,
+                                            imageVector = if (inBasket) Icons.Default.Check else Icons.Default.ShoppingCart,
                                             contentDescription = null,
-                                            tint = if (isChecked) MaterialTheme.colorScheme.primary
+                                            tint = if (inBasket) MaterialTheme.colorScheme.primary
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = if (isChecked) "В корзине" else "Отметить",
+                                            text = if (inBasket) "В корзине" else "В корзину",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clickable { removedSlots.add(line.sku.ingredientSlot) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Удалить товар",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
@@ -2112,7 +2108,6 @@ private fun calculateRecipeOption(
     }
 
     val pricePerServing = totalPortion / max(1, servings)
-    val change = max(0.0, budgetRub - totalCheck)
 
     return CalculatedDishOption(
         recipe = recipe,
@@ -2120,7 +2115,6 @@ private fun calculateRecipeOption(
         totalCheckRub = totalCheck,
         totalPortionRub = totalPortion,
         pricePerServingRub = pricePerServing,
-        changeRub = change,
         items = lineItems
     )
 }
@@ -2228,7 +2222,7 @@ private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
 
     MagnitSku("cheese_150", "cheese", "Сыр", "Сыр полутвёрдый «Российский» 50% «Магнит», 150 г", "Магнит", "🧀", 0xFFEAB308, "150 г", 150, false, priceRub = 139.0, oldPriceRub = 159.0, discountPercent = 13, searchKeywords = listOf("сыр российский", "сыр")),
     MagnitSku("cheese_holland_200", "cheese", "Сыр", "Сыр полутвёрдый «Голландский» 45% «Магнит», 200 г", "Магнит", "🧀", 0xFFCA8A04, "200 г", 200, false, priceRub = 169.0, oldPriceRub = 195.0, discountPercent = 13, searchKeywords = listOf("сыр голландский")),
-    MagnitSku("cheese_myprice_150", "cheese", "Сыр", "Сыр полутвёрдый «Пошехонский» «Моя цена», 150 г", "Моя цена", "🧀", 0xFF65A30D, "150 г", 150, false, priceRub = 115.0, searchKeywords = listOf("пошехонский")),
+    MagnitSku("cheese_premium_300", "cheese", "Сыр", "Сыр твёрдый выдержанный нарезка «Магнит», 300 г", "Магнит", "🧀", 0xFFD97706, "300 г", 300, false, priceRub = 249.0, oldPriceRub = 289.0, discountPercent = 14, searchKeywords = listOf("сыр выдержанный")),
 
     MagnitSku("oil_900", "oil", "Масло", "Масло подсолнечное рафинированное «Магнит», 900 мл", "Магнит", "🫗", 0xFFD97706, "900 мл", 900, false, priceRub = 115.0, oldPriceRub = 135.0, discountPercent = 15, searchKeywords = listOf("масло подсолнечное", "подсолнечное")),
     MagnitSku("oil_myprice_900", "oil", "Масло", "Масло подсолнечное рафинированное «Моя цена», 900 мл", "Моя цена", "🫗", 0xFF65A30D, "900 мл", 900, false, priceRub = 99.0, searchKeywords = listOf("масло моя цена")),
@@ -2271,8 +2265,12 @@ private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
     MagnitSku("chicken_thigh_fillet_650", "chicken_thigh", "Куриное бедро", "Филе бедра цыплёнка без кости «Петелинка», 650 г", "Петелинка", "🍗", 0xFFDC2626, "650 г", 650, false, priceRub = 259.0, oldPriceRub = 299.0, discountPercent = 13, searchKeywords = listOf("филе бедра")),
     MagnitSku("chicken_fillet_600", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка охлаждённое «Магнит Свежий», 600 г", "Магнит Свежий", "🥩", 0xFFE11D48, "600 г", 600, false, priceRub = 249.0, oldPriceRub = 279.0, discountPercent = 11, searchKeywords = listOf("филе куриное", "филе")),
     MagnitSku("chicken_fillet_petelinka_700", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка «Петелинка», 700 г", "Петелинка", "🥩", 0xFFBE123C, "700 г", 700, false, priceRub = 289.0, oldPriceRub = 329.0, discountPercent = 12, searchKeywords = listOf("петелинка филе")),
+    MagnitSku("chicken_fillet_family_1000", "chicken_fillet", "Куриное филе", "Филе грудки цыплёнка семейная упаковка «Магнит Свежий», 1 кг", "Магнит Свежий", "🥩", 0xFF9F1239, "1 кг", 1000, false, priceRub = 389.0, oldPriceRub = 439.0, discountPercent = 11, searchKeywords = listOf("филе семейная")),
+
     MagnitSku("minced_meat_400", "minced_meat", "Фарш", "Фарш мясной «Домашний» охлаждённый «Магнит Свежий», 400 г", "Магнит Свежий", "🍖", 0xFFB91C1C, "400 г", 400, false, priceRub = 189.0, searchKeywords = listOf("фарш")),
     MagnitSku("minced_chicken_400", "minced_meat", "Фарш", "Фарш из филе куриной грудки «Магнит Свежий», 400 г", "Магнит Свежий", "🍖", 0xFFEA580C, "400 г", 400, false, priceRub = 159.0, oldPriceRub = 185.0, discountPercent = 14, searchKeywords = listOf("фарш куриный")),
+    MagnitSku("minced_beef_800", "minced_meat", "Фарш", "Фарш говяжий охлаждённый «Магнит Свежий», 800 г", "Магнит Свежий", "🍖", 0xFF7F1D1D, "800 г", 800, false, priceRub = 349.0, oldPriceRub = 399.0, discountPercent = 13, searchKeywords = listOf("фарш говяжий")),
+
     MagnitSku("sausages_400", "sausages", "Сосиски", "Сосиски варёные «Молочные» «Магнит», 400 г", "Магнит", "🌭", 0xFFDC2626, "400 г", 400, false, priceRub = 149.0, oldPriceRub = 175.0, discountPercent = 15, searchKeywords = listOf("сосиски")),
     MagnitSku("sausages_myprice_400", "sausages", "Сосиски", "Сосиски «Классические» «Моя цена», 400 г", "Моя цена", "🌭", 0xFF65A30D, "400 г", 400, false, priceRub = 109.0, searchKeywords = listOf("сосиски моя цена")),
 
@@ -2327,25 +2325,25 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
     )
 
     val proteins = listOf(
-        ProteinAddon("с куриным бедром", "chicken_thigh", 190, false),
-        ProteinAddon("с куриным филе", "chicken_fillet", 180, false),
-        ProteinAddon("с мясным фаршем", "minced_meat", 170, false),
-        ProteinAddon("с сосисками", "sausages", 120, false),
-        ProteinAddon("с яйцом", "eggs", 110, true),
-        ProteinAddon("с сыром", "cheese", 55, true),
-        ProteinAddon("с творогом", "cottage_cheese", 110, true),
+        ProteinAddon("с куриным бедром", "chicken_thigh", 240, false),
+        ProteinAddon("с куриным филе", "chicken_fillet", 260, false),
+        ProteinAddon("с мясным фаршем", "minced_meat", 250, false),
+        ProteinAddon("с сосисками", "sausages", 160, false),
+        ProteinAddon("с яйцом", "eggs", 140, true),
+        ProteinAddon("с сыром", "cheese", 90, true),
+        ProteinAddon("с творогом", "cottage_cheese", 140, true),
         ProteinAddon("постный вариант", null, 0, true)
     )
 
     val saucesAndVeggies = listOf(
-        VeggieSauceAddon("в томатном соусе с луком", listOf("tomato_paste", "onion"), 70),
-        VeggieSauceAddon("со сметаной и луком", listOf("sour_cream", "onion"), 65),
-        VeggieSauceAddon("с морковью и луком", listOf("carrot", "onion"), 80),
-        VeggieSauceAddon("со свежими томатами и огурцом", listOf("tomato", "cucumber"), 90),
-        VeggieSauceAddon("на молоке с хрустящим хлебом", listOf("milk", "bread"), 85),
-        VeggieSauceAddon("с томатами и сыром", listOf("tomato", "cheese"), 75),
-        VeggieSauceAddon("с хрустящим хлебом и сметаной", listOf("bread", "sour_cream"), 70),
-        VeggieSauceAddon("с луком и чёрным перцем", listOf("onion", "pepper"), 65)
+        VeggieSauceAddon("в томатном соусе с луком", listOf("tomato_paste", "onion", "tomato"), 90),
+        VeggieSauceAddon("со сметаной и луком", listOf("sour_cream", "onion", "cheese"), 85),
+        VeggieSauceAddon("с морковью и луком", listOf("carrot", "onion", "tomato"), 95),
+        VeggieSauceAddon("со свежими томатами и огурцом", listOf("tomato", "cucumber", "cheese"), 110),
+        VeggieSauceAddon("на молоке с хрустящим хлебом", listOf("milk", "bread", "cheese"), 95),
+        VeggieSauceAddon("с томатами и сыром", listOf("tomato", "cheese", "cucumber"), 100),
+        VeggieSauceAddon("с хрустящим хлебом и сметаной", listOf("bread", "sour_cream", "tomato"), 90),
+        VeggieSauceAddon("с луком и чёрным перцем", listOf("onion", "pepper", "carrot"), 85)
     )
 
     val list = ArrayList<RecipeItem>(500)
@@ -2373,17 +2371,17 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                 }
                 for (extraSlot in s.extraSlots) {
                     val g = when (extraSlot) {
-                        "pepper" -> 2
+                        "pepper" -> 3
                         "salt" -> 4
-                        "cheese" -> 45
-                        "sour_cream" -> 50
-                        "tomato_paste" -> 30
-                        "bread" -> 60
+                        "cheese" -> 75
+                        "sour_cream" -> 70
+                        "tomato_paste" -> 45
+                        "bread" -> 80
                         else -> s.extraGrams
                     }
                     addIng(extraSlot, g)
                 }
-                addIng("oil", 12)
+                addIng("oil", 15)
                 addIng("salt", 4)
 
                 val effectiveCategory = when {
