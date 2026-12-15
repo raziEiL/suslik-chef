@@ -2101,7 +2101,7 @@ private fun calculateRecipeOption(
                 summaryQuantityLabel = summaryLabel,
                 unitPriceRub = effectiveUnitPrice,
                 lineCheckTotalRub = lineCheckCost,
-                lineOldCheckTotalRub = oldCheckCost,
+                lineOldCheckTotalRub = lineOldCheckCost,
                 linePortionTotalRub = portionCost
             )
         )
