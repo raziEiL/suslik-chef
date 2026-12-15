@@ -9,7 +9,10 @@
         android:label="Суслик шеф"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        android:icon="@drawable/ic_suslik_chef"
+android:roundIcon="@drawable/ic_suslik_chef"
+        >
 
         <activity
             android:name=".MainActivity"
