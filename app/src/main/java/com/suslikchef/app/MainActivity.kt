@@ -3,13 +3,17 @@ package com.suslikchef.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -93,7 +97,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
@@ -481,6 +484,7 @@ fun SuslikChefApp() {
     var showStoreDialog by remember { mutableStateOf(false) }
     var variantPickerSlot by remember { mutableStateOf<String?>(null) }
     var editingSku by remember { mutableStateOf<MagnitSku?>(null) }
+    var initialStoreLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedStore.id) {
         allSkus.groupBy { it.ingredientSlot }.forEach { (slot, list) ->
@@ -494,7 +498,11 @@ fun SuslikChefApp() {
             skuPrices[sku.skuId] = saved
         }
         lastSyncLabel = prefs.getString("last_sync_${selectedStore.id}", "Обновлено 0 цен • цены магазина") ?: "Обновлено 0 цен • цены магазина"
-        syncTriggerNonce++
+        if (!initialStoreLoaded) {
+            initialStoreLoaded = true
+        } else {
+            syncTriggerNonce++
+        }
     }
 
     val budgetRub = budgetInput.replace(',', '.').trim().toDoubleOrNull() ?: 0.0
@@ -1058,7 +1066,6 @@ fun SuslikChefApp() {
                 items(dishTypeCards, key = { it.dishTypeKey }) { typeCard ->
                     DishTypeMainCard(
                         card = typeCard,
-                        avatarBitmap = avatarBitmap,
                         onClick = { activeDishTypeKey = typeCard.dishTypeKey }
                     )
                 }
@@ -1468,7 +1475,6 @@ private fun SuslikChefAvatarBadge(
 @Composable
 private fun DishTypeMainCard(
     card: DishTypeCardSummary,
-    avatarBitmap: ImageBitmap?,
     onClick: () -> Unit
 ) {
     val rep = card.representative
@@ -1487,23 +1493,15 @@ private fun DishTypeMainCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.size(54.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = accent.copy(alpha = 0.20f),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = rep.recipe.dishEmoji,
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                        }
-                    }
-                    Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-                        SuslikChefAvatarBadge(
-                            avatarBitmap = avatarBitmap,
-                            sizeDp = 23
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.20f),
+                    modifier = Modifier.size(54.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = rep.recipe.dishEmoji,
+                            style = MaterialTheme.typography.headlineSmall
                         )
                     }
                 }
@@ -2208,52 +2206,68 @@ private fun BackgroundMagnitPriceSyncer(
     onDataParsed: (Map<String, ParsedMagnitItemData>) -> Unit
 ) {
     val context = LocalContext.current
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
 
     DisposableEffect(Unit) {
         onDispose {
-            activeWebView?.stopLoading()
-            activeWebView?.destroy()
+            webViewHolder[0]?.stopLoading()
+            webViewHolder[0]?.destroy()
+            webViewHolder[0] = null
         }
     }
 
     LaunchedEffect(store.id, triggerNonce) {
+        if (triggerNonce == 0) return@LaunchedEffect
+
         var finished = false
+        var jsScheduled = false
         val mainHandler = Handler(Looper.getMainLooper())
         val targetUrl = "https://magnit.ru/"
 
-        appendSyncLog(context, "Старт проверки цен: магазин='${store.city}, ${store.address}', url=$targetUrl")
+        appendSyncLog(
+            context,
+            "Старт проверки #$triggerNonce: магазин='${store.city}, ${store.address}', url=$targetUrl"
+        )
+
+        fun cleanupWebView() {
+            val current = webViewHolder[0]
+            webViewHolder[0] = null
+            current?.stopLoading()
+            current?.destroy()
+        }
 
         fun completeOnce(status: SyncStatus, label: String?, reason: String) {
             if (finished) return
             finished = true
             mainHandler.removeCallbacksAndMessages(null)
-            appendSyncLog(context, "Завершение проверки ($status): $reason")
+            appendSyncLog(context, "Завершение #$triggerNonce ($status): $reason")
             onStatusChanged(status, label)
-            activeWebView?.stopLoading()
+            cleanupWebView()
         }
 
         onStatusChanged(SyncStatus.SYNCING, null)
-        activeWebView?.stopLoading()
-        activeWebView?.destroy()
+        cleanupWebView()
 
         mainHandler.postDelayed({
             onDataParsed(emptyMap())
-            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Таймаут 12 сек (страница не успела отдать данные)")
-        }, 12000L)
+            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Таймаут 15 сек")
+        }, 15000L)
 
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.databaseEnabled = true
             settings.blockNetworkImage = false
-            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.loadsImagesAutomatically = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.userAgentString =
                 "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
             val bridge = object : Any() {
                 @JavascriptInterface
                 fun onCatalogJsonCollected(rawJson: String) {
-                    appendSyncLog(context, "JS вернул данные, длина JSON=${rawJson.length}")
+                    appendSyncLog(context, "JS вернул JSON длиной=${rawJson.length}")
                     val found = extractCatalogDataFromWebDump(context, rawJson, skus)
                     mainHandler.post {
                         onDataParsed(found)
@@ -2268,23 +2282,31 @@ private fun BackgroundMagnitPriceSyncer(
             addJavascriptInterface(bridge, "MagnitBridge")
 
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (!finished) {
+                        appendSyncLog(context, "onPageStarted: url=$url")
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (finished) return
-                    appendSyncLog(context, "onPageFinished: url=$url")
+                    appendSyncLog(context, "onPageFinished: url=$url, jsScheduled=$jsScheduled")
+                    if (jsScheduled) return
+                    jsScheduled = true
 
-                    view?.postDelayed({
-                        if (!finished) view.scrollBy(0, 900)
+                    mainHandler.postDelayed({
+                        if (!finished) {
+                            appendSyncLog(context, "Скролл страницы перед чтением DOM")
+                            webViewHolder[0]?.scrollBy(0, 800)
+                        }
                     }, 1500L)
 
-                    view?.postDelayed({
-                        if (!finished) view.scrollBy(0, 1200)
-                    }, 3000L)
-
-                    view?.postDelayed({
+                    mainHandler.postDelayed({
                         if (!finished) {
-                            appendSyncLog(context, "Запуск JS-сборщика DOM")
-                            view.evaluateJavascript(
+                            appendSyncLog(context, "Выполняем JS-парсер DOM")
+                            webViewHolder[0]?.evaluateJavascript(
                                 """
                                 (function() {
                                     try {
@@ -2321,13 +2343,27 @@ private fun BackgroundMagnitPriceSyncer(
                                 null
                             )
                         }
-                    }, 5000L)
+                    }, 4000L)
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    if (request?.isForMainFrame == true && !finished) {
+                        appendSyncLog(
+                            context,
+                            "onReceivedHttpError: code=${errorResponse?.statusCode}, reason=${errorResponse?.reasonPhrase}, url=${request.url}"
+                        )
+                    }
                 }
 
                 override fun onReceivedError(
                     view: WebView?,
                     request: WebResourceRequest?,
-                    error: android.webkit.WebResourceError?
+                    error: WebResourceError?
                 ) {
                     super.onReceivedError(view, request, error)
                     val code = error?.errorCode
@@ -2339,7 +2375,7 @@ private fun BackgroundMagnitPriceSyncer(
                     if (request?.isForMainFrame == true) {
                         mainHandler.post {
                             onDataParsed(emptyMap())
-                            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Ошибка загрузки страницы: $desc ($code)")
+                            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Ошибка загрузки: $desc ($code)")
                         }
                     }
                 }
@@ -2348,16 +2384,7 @@ private fun BackgroundMagnitPriceSyncer(
             loadUrl(targetUrl)
         }
 
-        activeWebView = wv
-    }
-
-    if (activeWebView != null) {
-        Box(modifier = Modifier.size(1.dp)) {
-            AndroidView(
-                factory = { activeWebView!! },
-                modifier = Modifier.size(1.dp)
-            )
-        }
+        webViewHolder[0] = wv
     }
 }
 
