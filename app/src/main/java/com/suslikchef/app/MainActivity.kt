@@ -34,12 +34,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
@@ -84,6 +87,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
@@ -279,6 +283,54 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun appendSyncLog(context: Context, message: String) {
+    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+    val line = "[$stamp] $message\n"
+    try {
+        val internalFile = File(context.filesDir, "magnit_sync_log.txt")
+        internalFile.appendText(line)
+        if (internalFile.length() > 350_000L) {
+            val tail = internalFile.readText().takeLast(200_000)
+            internalFile.writeText(tail)
+        }
+    } catch (_: Exception) {
+    }
+    try {
+        val extDir = context.getExternalFilesDir(null)
+        if (extDir != null) {
+            val extFile = File(extDir, "magnit_sync_log.txt")
+            extFile.appendText(line)
+        }
+    } catch (_: Exception) {
+    }
+}
+
+private fun readSyncLog(context: Context): String {
+    val internalFile = File(context.filesDir, "magnit_sync_log.txt")
+    return if (internalFile.exists()) {
+        try {
+            internalFile.readText().ifBlank { "Лог пока пуст." }
+        } catch (e: Exception) {
+            "Ошибка чтения лога: ${e.message}"
+        }
+    } else {
+        "Файл лога ещё не создан."
+    }
+}
+
+private fun clearSyncLog(context: Context) {
+    try {
+        File(context.filesDir, "magnit_sync_log.txt").writeText("")
+    } catch (_: Exception) {
+    }
+    try {
+        context.getExternalFilesDir(null)?.let {
+            File(it, "magnit_sync_log.txt").writeText("")
+        }
+    } catch (_: Exception) {
+    }
+}
+
 private fun modeLabel(modeIndex: Int): String = when (modeIndex) {
     1 -> "1 порция"
     2 -> "2 порции"
@@ -300,7 +352,7 @@ private fun modeExpenseLabel(modeIndex: Int): String = when (modeIndex) {
 private fun formatPriceRange(minRub: Double, maxRub: Double): String {
     val a = formatRub(minRub)
     val b = formatRub(maxRub)
-    return if (a == b) "Цена: $a ₽" else "Цена: от $a до $b ₽"
+    return if (a == b) "от $a ₽" else "от $a до $b ₽"
 }
 
 private fun openMagnitProductInBrowser(context: Context, sku: MagnitSku) {
@@ -414,10 +466,11 @@ fun SuslikChefApp() {
     }
     var syncStatus by remember { mutableStateOf(SyncStatus.IDLE) }
     var syncTriggerNonce by remember { mutableStateOf(0) }
+    var showLogDialog by remember { mutableStateOf(false) }
 
     var budgetInput by remember { mutableStateOf(prefs.getString("last_budget", "1500") ?: "1500") }
     var servingsMode by remember { mutableStateOf(prefs.getInt("last_servings_mode", 1).coerceIn(1, 3)) }
-    val categories = listOf("Все", "Сытное", "Быстрое", "Супы", "Завтрак", "Без мяса")
+    val categories = listOf("Все", "Сытное", "Быстрое", "Супы", "Завтрак", "Напитки", "Без мяса")
     var selectedCategory by remember { mutableStateOf("Все") }
     var sortOrder by remember { mutableStateOf(DishSortOrder.EXPENSIVE_FIRST) }
     var searchQuery by remember { mutableStateOf("") }
@@ -584,8 +637,12 @@ fun SuslikChefApp() {
             val updatedLabel = if (updatedPricesCount > 0) {
                 "Сайт $nowStr • обновлено $updatedPricesCount цен • фото: $foundPhotosCount"
             } else {
-                "Обновлено 0 цен • сайт не отдал новые цены (${selectedStore.city})"
+                "Обновлено 0 цен • см. лог (${selectedStore.city})"
             }
+            appendSyncLog(
+                context,
+                "Итог парсинга: обновлено цен=$updatedPricesCount, найдено фото=$foundPhotosCount, статус='$updatedLabel'"
+            )
             editor.putString("last_sync_${selectedStore.id}", updatedLabel)
             lastSyncLabel = updatedLabel
             editor.apply()
@@ -606,7 +663,10 @@ fun SuslikChefApp() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         SuslikChefAvatarBadge(
                             avatarBitmap = avatarBitmap,
                             sizeDp = 42
@@ -617,22 +677,35 @@ fun SuslikChefApp() {
                                 text = "Суслик шеф",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Разделы блюд и чек • ${recipes.size} рецептов",
+                                text = "Разделы и чек • ${recipes.size} рецептов",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    IconButton(onClick = { syncTriggerNonce++ }) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Обновить цены Магнита",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showLogDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Description,
+                                contentDescription = "Лог обновления цен",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { syncTriggerNonce++ }) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Обновить цены Магнита",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
@@ -704,18 +777,36 @@ fun SuslikChefApp() {
                         trackColor = MaterialTheme.colorScheme.primaryContainer
                     )
                     Text(
-                        text = "Проверяем цены...",
+                        text = "Проверяем цены (пишем в лог)...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 } else {
-                    Text(
-                        text = lastSyncLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = lastSyncLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Открыть лог",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { showLogDialog = true }
+                        )
+                    }
                 }
             }
         }
@@ -836,7 +927,7 @@ fun SuslikChefApp() {
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    placeholder = { Text("Поиск: суп, борщ, том ям, плов, каша...") },
+                    placeholder = { Text("Поиск: суп, борщ, бутерброд, чай, плов...") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -918,7 +1009,7 @@ fun SuslikChefApp() {
                         text = if (dishTypeCards.isEmpty()) {
                             "Подходящих блюд пока нет"
                         } else {
-                            "Разделы блюд (${dishTypeCards.size})"
+                            "Разделы (${dishTypeCards.size})"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -975,14 +1066,66 @@ fun SuslikChefApp() {
         }
     }
 
+    if (showLogDialog) {
+        val logText = remember(showLogDialog, lastSyncLabel) { readSyncLog(context) }
+        val logFilePath = remember { File(context.filesDir, "magnit_sync_log.txt").absolutePath }
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "Лог цен (magnit_sync_log.txt)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "Файл: $logFilePath",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearSyncLog(context)
+                        showLogDialog = false
+                    }
+                ) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogDialog = false }) {
+                    Text("Закрыть")
+                }
+            }
+        )
+    }
+
     activeDishType?.let { typeCard ->
         AlertDialog(
             onDismissRequest = { activeDishTypeKey = null },
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    text = "${typeCard.dishTypeTitle} • ${typeCard.totalVariantsCount} вариантов",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "${typeCard.dishTypeTitle} • ${typeCard.totalVariantsCount} вар.",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             },
@@ -1002,33 +1145,42 @@ fun SuslikChefApp() {
                                     activeSubGroupKey = sub.subGroupKey
                                 }
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(12.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = sub.subGroupTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                Text(
+                                    text = sub.subGroupTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
                                         text = "Вариантов: ${sub.variants.size} • ~${sub.representative.recipe.cookMinutes} мин",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatPriceRange(sub.minCheckRub, sub.maxCheckRub),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        softWrap = false,
+                                        maxLines = 1
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = formatPriceRange(sub.minCheckRub, sub.maxCheckRub),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    softWrap = false
-                                )
                             }
                         }
                     }
@@ -1048,8 +1200,8 @@ fun SuslikChefApp() {
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    text = "${sub.subGroupTitle} (${sub.variants.size} вариантов)",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "${sub.subGroupTitle} (${sub.variants.size})",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             },
@@ -1071,33 +1223,42 @@ fun SuslikChefApp() {
                                     activeRecipeId = variant.recipe.id
                                 }
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(12.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = variant.recipe.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                Text(
+                                    text = variant.recipe.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
                                         text = "${variant.recipe.category} • ~${variant.recipe.cookMinutes} мин",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${formatRub(variant.totalCheckRub)} ₽",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        softWrap = false,
+                                        maxLines = 1
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Цена: ${formatRub(variant.totalCheckRub)} ₽",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    softWrap = false
-                                )
                             }
                         }
                     }
@@ -1140,8 +1301,8 @@ fun SuslikChefApp() {
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    text = "Варианты в Магните: $slotTitle (${slotVariants.size})",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "Варианты: $slotTitle (${slotVariants.size})",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             },
@@ -1206,7 +1367,9 @@ fun SuslikChefApp() {
                                     Text(
                                         text = "${formatRub(actualPrice)} ₽",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        softWrap = false,
+                                        maxLines = 1
                                     )
                                     sku.discountPercent?.let { disc ->
                                         Text(
@@ -1319,66 +1482,83 @@ private fun DishTypeMainCard(
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(modifier = Modifier.size(56.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = accent.copy(alpha = 0.20f),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = rep.recipe.dishEmoji,
-                                    style = MaterialTheme.typography.headlineSmall
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier.align(Alignment.BottomEnd)
-                        ) {
-                            SuslikChefAvatarBadge(
-                                avatarBitmap = avatarBitmap,
-                                sizeDp = 24
+                Box(modifier = Modifier.size(54.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = accent.copy(alpha = 0.20f),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = rep.recipe.dishEmoji,
+                                style = MaterialTheme.typography.headlineSmall
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column {
-                        Text(
-                            text = card.dishTypeTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Вариантов рецепта: ${card.totalVariantsCount}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                    Box(modifier = Modifier.align(Alignment.BottomEnd)) {
+                        SuslikChefAvatarBadge(
+                            avatarBitmap = avatarBitmap,
+                            sizeDp = 23
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-                Text(
-                    text = formatPriceRange(card.minCheckRub, card.maxCheckRub),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = false,
-                    maxLines = 1
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = card.dishTypeTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Вариантов рецепта: ${card.totalVariantsCount}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Цена чека:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = formatPriceRange(card.minCheckRub, card.maxCheckRub),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -2040,11 +2220,15 @@ private fun BackgroundMagnitPriceSyncer(
     LaunchedEffect(store.id, triggerNonce) {
         var finished = false
         val mainHandler = Handler(Looper.getMainLooper())
+        val targetUrl = "https://magnit.ru/"
 
-        fun completeOnce(status: SyncStatus, label: String?) {
+        appendSyncLog(context, "Старт проверки цен: магазин='${store.city}, ${store.address}', url=$targetUrl")
+
+        fun completeOnce(status: SyncStatus, label: String?, reason: String) {
             if (finished) return
             finished = true
             mainHandler.removeCallbacksAndMessages(null)
+            appendSyncLog(context, "Завершение проверки ($status): $reason")
             onStatusChanged(status, label)
             activeWebView?.stopLoading()
         }
@@ -2055,7 +2239,7 @@ private fun BackgroundMagnitPriceSyncer(
 
         mainHandler.postDelayed({
             onDataParsed(emptyMap())
-            completeOnce(SyncStatus.OFFLINE_FALLBACK, null)
+            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Таймаут 12 сек (страница не успела отдать данные)")
         }, 12000L)
 
         val wv = WebView(context).apply {
@@ -2069,12 +2253,14 @@ private fun BackgroundMagnitPriceSyncer(
             val bridge = object : Any() {
                 @JavascriptInterface
                 fun onCatalogJsonCollected(rawJson: String) {
-                    val found = extractCatalogDataFromWebDump(rawJson, skus)
+                    appendSyncLog(context, "JS вернул данные, длина JSON=${rawJson.length}")
+                    val found = extractCatalogDataFromWebDump(context, rawJson, skus)
                     mainHandler.post {
                         onDataParsed(found)
                         completeOnce(
                             if (found.isNotEmpty()) SyncStatus.UPDATED else SyncStatus.OFFLINE_FALLBACK,
-                            null
+                            null,
+                            "Совпадений по каталогу: ${found.size}"
                         )
                     }
                 }
@@ -2085,6 +2271,7 @@ private fun BackgroundMagnitPriceSyncer(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (finished) return
+                    appendSyncLog(context, "onPageFinished: url=$url")
 
                     view?.postDelayed({
                         if (!finished) view.scrollBy(0, 900)
@@ -2096,10 +2283,13 @@ private fun BackgroundMagnitPriceSyncer(
 
                     view?.postDelayed({
                         if (!finished) {
+                            appendSyncLog(context, "Запуск JS-сборщика DOM")
                             view.evaluateJavascript(
                                 """
                                 (function() {
                                     try {
+                                        var title = document.title || '';
+                                        var loc = location.href || '';
                                         var cards = [];
                                         var imgs = document.querySelectorAll('img');
                                         for (var i = 0; i < imgs.length; i++) {
@@ -2122,9 +2312,9 @@ private fun BackgroundMagnitPriceSyncer(
                                             cards.push({ img: src, text: txt });
                                         }
                                         var bodyTxt = document.body ? document.body.innerText.slice(0, 60000) : '';
-                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ cards: cards, text: bodyTxt }));
+                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ title: title, href: loc, cards: cards, text: bodyTxt }));
                                     } catch (e) {
-                                        MagnitBridge.onCatalogJsonCollected('');
+                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ error: String(e), cards: [], text: '' }));
                                     }
                                 })();
                                 """.trimIndent(),
@@ -2140,16 +2330,22 @@ private fun BackgroundMagnitPriceSyncer(
                     error: android.webkit.WebResourceError?
                 ) {
                     super.onReceivedError(view, request, error)
+                    val code = error?.errorCode
+                    val desc = error?.description
+                    appendSyncLog(
+                        context,
+                        "onReceivedError: mainFrame=${request?.isForMainFrame}, url=${request?.url}, code=$code, desc=$desc"
+                    )
                     if (request?.isForMainFrame == true) {
                         mainHandler.post {
                             onDataParsed(emptyMap())
-                            completeOnce(SyncStatus.OFFLINE_FALLBACK, null)
+                            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Ошибка загрузки страницы: $desc ($code)")
                         }
                     }
                 }
             }
 
-            loadUrl("https://magnit.ru/")
+            loadUrl(targetUrl)
         }
 
         activeWebView = wv
@@ -2166,16 +2362,33 @@ private fun BackgroundMagnitPriceSyncer(
 }
 
 private fun extractCatalogDataFromWebDump(
+    context: Context,
     rawJson: String,
     skus: List<MagnitSku>
 ): Map<String, ParsedMagnitItemData> {
-    if (rawJson.isBlank()) return emptyMap()
+    if (rawJson.isBlank()) {
+        appendSyncLog(context, "Парсер: пустой rawJson")
+        return emptyMap()
+    }
     val result = mutableMapOf<String, ParsedMagnitItemData>()
     val priceRegex = Regex("""(\d{2,4})(?:[.,](\d{1,2}))?\s*(?:₽|руб)""", RegexOption.IGNORE_CASE)
 
     try {
         val root = JSONObject(rawJson)
+        val err = root.optString("error")
+        if (err.isNotBlank()) {
+            appendSyncLog(context, "Парсер: ошибка в JS -> $err")
+        }
+        val pageTitle = root.optString("title")
+        val pageHref = root.optString("href")
         val cards = root.optJSONArray("cards") ?: JSONArray()
+        val fullText = root.optString("text")
+        val snippet = fullText.replace('\n', ' ').take(180)
+        appendSyncLog(
+            context,
+            "Страница: title='$pageTitle', href='$pageHref', cards=${cards.length()}, textLen=${fullText.length}, sample='$snippet'"
+        )
+
         for (i in 0 until cards.length()) {
             val item = cards.optJSONObject(i) ?: continue
             val imgUrl = item.optString("img").takeIf { it.startsWith("http") }
@@ -2200,7 +2413,6 @@ private fun extractCatalogDataFromWebDump(
             }
         }
 
-        val fullText = root.optString("text")
         if (fullText.isNotBlank()) {
             val lines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
             for (i in lines.indices) {
@@ -2224,7 +2436,8 @@ private fun extractCatalogDataFromWebDump(
                 }
             }
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        appendSyncLog(context, "Парсер: исключение JSON -> ${e.message}")
     }
     return result
 }
@@ -2480,6 +2693,9 @@ private fun buildMagnitSkusCatalog(): List<MagnitSku> = listOf(
 
     MagnitSku("milk_900", "milk", "Молоко", "Молоко пастеризованное 2.5% «Моя цена», 900 мл", "Моя цена", "🥛", 0xFF0284C7, "900 мл", 900, false, priceRub = 76.0, searchKeywords = listOf("молоко")),
     MagnitSku("milk_32_900", "milk", "Молоко", "Молоко ультрапастеризованное 3.2% «Магнит», 950 мл", "Магнит", "🥛", 0xFF1D4ED8, "950 мл", 950, false, priceRub = 89.0, oldPriceRub = 104.0, discountPercent = 14, searchKeywords = listOf("молоко 3.2")),
+    MagnitSku("water_1500", "water", "Вода", "Вода питьевая негазированная «Магнит», 1.5 л", "Магнит", "💧", 0xFF0284C7, "1.5 л", 1500, false, priceRub = 34.0, searchKeywords = listOf("вода питьевая", "вода")),
+    MagnitSku("water_myprice_1500", "water", "Вода", "Вода питьевая негазированная «Моя цена», 1.5 л", "Моя цена", "💧", 0xFF0EA5E9, "1.5 л", 1500, false, priceRub = 26.0, searchKeywords = listOf("вода моя цена")),
+    MagnitSku("juice_1000", "juice", "Сок / Морс", "Нектар / морс фруктово-ягодный «Магнит», 1 л", "Магнит", "🧃", 0xFFEA580C, "1 л", 1000, false, priceRub = 89.0, oldPriceRub = 109.0, discountPercent = 18, searchKeywords = listOf("сок", "нектар", "морс")),
     MagnitSku("cottage_cheese_200", "cottage_cheese", "Творог", "Творог рассыпчатый 5% «Магнит», 200 г", "Магнит", "🧀", 0xFF0369A1, "200 г", 200, false, priceRub = 88.0, searchKeywords = listOf("творог")),
     MagnitSku("cottage_cheese_9_200", "cottage_cheese", "Творог", "Творог 9% «Моя цена», 200 г", "Моя цена", "🧀", 0xFF65A30D, "200 г", 200, false, priceRub = 79.0, searchKeywords = listOf("творог 9%")),
     MagnitSku("bread_400", "bread", "Хлеб", "Хлеб пшеничный нарезной «Пекарня Магнит», 400 г", "Пекарня Магнит", "🍞", 0xFFB45309, "400 г", 400, false, priceRub = 44.0, searchKeywords = listOf("хлеб")),
@@ -2525,6 +2741,10 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
         DishBaseTemplate("soups", "Супы", "borsch", "Борщ", "Борщ", "cabbage", "Супы", 50, 140, "🍲", 0xFFDC2626, "Красный домашний борщ", listOf("борщ", "суп", "красный борщ", "капуста"), "Нашинкуйте капусту, подготовьте овощи с томатной пастой и варите на медленном огне до насыщенного вкуса."),
         DishBaseTemplate("soups", "Супы", "tom_yam", "Том ям", "Том ям", "tomato", "Супы", 30, 140, "🍜", 0xFFEA580C, "Пряный суп том ям", listOf("том ям", "суп", "острый суп", "томаты", "рис"), "Обжарьте томаты, лук и перец, влейте бульон и добавьте основу до яркого кисло-пряного вкуса."),
         DishBaseTemplate("soups", "Супы", "pea_soup", "Гороховый суп", "Гороховый суп", "peas", "Супы", 45, 110, "🥣", 0xFFCA8A04, "Наваристый суп", listOf("суп", "горох", "гороховый"), "Сварите колотый горох в кастрюле с водой, добавьте овощи и томите до мягкости."),
+        DishBaseTemplate("sandwiches", "Бутерброды", "sandwich_hot", "Горячие бутерброды", "Горячий бутерброд", "bread", "Быстрое", 10, 90, "🥪", 0xFFD97706, "Быстрый перекус", listOf("бутерброд", "бутерброды", "тост", "хлеб", "сыр"), "Подрумяньте ломтики хлеба, выложите начинку и прогрейте до расплавления сыра."),
+        DishBaseTemplate("sandwiches", "Бутерброды", "sandwich_fresh", "Сытные бутерброды", "Сытный бутерброд", "bread", "Завтрак", 8, 95, "🥖", 0xFFCA8A04, "Сытный бутерброд", listOf("бутерброд", "бутерброды", "хлеб", "огурец", "томаты"), "Намажьте хлеб мягкой основой, добавьте свежие овощи и топпинг."),
+        DishBaseTemplate("drinks", "Напитки", "drink_milk", "Молочные напитки", "Молочный коктейль / напиток", "milk", "Напитки", 5, 250, "🥛", 0xFF0284C7, "Освежающий напиток", listOf("напиток", "напитки", "молоко", "коктейль"), "Охладите молоко и взбейте или смешайте с добавкой до однородности."),
+        DishBaseTemplate("drinks", "Напитки", "drink_juice", "Морсы и соки", "Домашний морс / напиток", "juice", "Напитки", 5, 250, "🧃", 0xFFEA580C, "Фруктовый напиток", listOf("напиток", "напитки", "сок", "морс", "вода"), "Разведите или охладите основу, добавьте воду или кусочки свежих плодов по вкусу."),
         DishBaseTemplate("porridge", "Каши", "buckwheat", "Гречка", "Гречка", "buckwheat", "Сытное", 30, 120, "🍲", 0xFF78350F, "Гречневая каша", listOf("гречка", "гречневая", "каша"), "Промойте крупу и сварите до рассыпчатости в подсоленной воде (1:2)."),
         DishBaseTemplate("porridge", "Каши", "oats", "Овсянка", "Овсянка", "oats", "Завтрак", 12, 90, "🌾", 0xFF65A30D, "Овсяная каша", listOf("овсянка", "геркулес", "каша", "завтрак"), "Всыпьте овсяные хлопья в горячую жидкость и варите 5–7 минут, помешивая."),
         DishBaseTemplate("rice_dishes", "Плов и рис", "plov", "Плов", "Плов", "rice", "Сытное", 35, 130, "🍛", 0xFFD97706, "Домашний плов", listOf("плов", "рис", "морковь", "лук"), "Обжарьте мясо, лук и морковь, всыпьте промытый рис и томите под крышкой до готовности."),
@@ -2556,14 +2776,12 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
         VeggieSauceAddon("с луком и чёрным перцем", listOf("onion", "pepper", "carrot"), 85)
     )
 
-    val list = ArrayList<RecipeItem>(520)
+    val list = ArrayList<RecipeItem>(640)
     var idCounter = 1
 
     for (b in bases) {
         for (p in proteins) {
             for (s in saucesAndVeggies) {
-                if (list.size >= 520) break
-
                 val ingMap = LinkedHashMap<String, RecipeIngredientReq>()
                 fun addIng(slot: String, grams: Int) {
                     if (!validSlots.contains(slot)) return
@@ -2588,6 +2806,8 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                 } else if (b.subGroupKey == "plov") {
                     addIng("carrot", 75)
                     addIng("onion", 60)
+                } else if (b.dishTypeKey == "drinks") {
+                    addIng("water", 150)
                 }
 
                 if (p.slot != null && p.grams > 0) {
@@ -2605,11 +2825,13 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                     }
                     addIng(extraSlot, g)
                 }
-                addIng("oil", 15)
-                addIng("salt", 4)
+                if (b.dishTypeKey != "drinks") {
+                    addIng("oil", 15)
+                    addIng("salt", 4)
+                }
 
                 val effectiveCategory = when {
-                    b.category == "Завтрак" || b.category == "Супы" -> b.category
+                    b.category in listOf("Завтрак", "Супы", "Напитки") -> b.category
                     p.isVegetarian && s.extraSlots.none { it in listOf("chicken_thigh", "chicken_fillet", "minced_meat", "sausages") } -> "Без мяса"
                     b.cookMinutes <= 20 && p.slot in listOf("eggs", "sausages", "cheese", null) -> "Быстрое"
                     else -> b.category
@@ -2622,9 +2844,9 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                     if (p.slot != null) {
                         "Подготовьте ингредиент «${p.label.removePrefix("с ").removePrefix("со ")}» и соедините с основой."
                     } else {
-                        "Оставьте блюдо постным и сбалансируйте вкус овощами."
+                        "Оставьте вариант без лишних добавок и сбалансируйте вкус."
                     },
-                    "Добавьте «${s.label}», приправьте солью и маслом по вкусу и прогрейте вместе 3–5 минут."
+                    "Добавьте «${s.label}» и доведите до готовности."
                 )
 
                 list.add(
@@ -2647,9 +2869,7 @@ private fun buildFiveHundredRecipes(skus: List<MagnitSku>): List<RecipeItem> {
                     )
                 )
             }
-            if (list.size >= 520) break
         }
-        if (list.size >= 520) break
     }
 
     return list
