@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -99,8 +101,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.SubcomposeAsyncImage
-import coil.request.ImageRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -259,7 +259,7 @@ data class DishTypeCardSummary(
 
 data class ParsedMagnitItemData(
     val priceRub: Double?,
-    val imageUrl: String?
+    val imageUrl: String? = null
 )
 
 enum class DishSortOrder(val label: String) {
@@ -453,19 +453,13 @@ fun SuslikChefApp() {
         }
     }
 
-    val skuImageUrls = remember {
-        mutableStateMapOf<String, String>().apply {
-            allSkus.forEach { sku ->
-                val savedUrl = prefs.getString("img_${sku.skuId}", null)
-                if (!savedUrl.isNullOrBlank() && savedUrl.startsWith("http")) {
-                    put(sku.skuId, savedUrl)
-                }
-            }
-        }
-    }
+    val skuImageUrls = remember { mutableStateMapOf<String, String>() }
 
     var lastSyncLabel by remember {
-        mutableStateOf(prefs.getString("last_sync_${selectedStore.id}", "Обновлено 0 цен • цены магазина") ?: "Обновлено 0 цен • цены магазина")
+        mutableStateOf(
+            prefs.getString("last_sync_${selectedStore.id}", "Обновлено 0 цен • цены магазина")
+                ?: "Обновлено 0 цен • цены магазина"
+        )
     }
     var syncStatus by remember { mutableStateOf(SyncStatus.IDLE) }
     var syncTriggerNonce by remember { mutableStateOf(0) }
@@ -484,7 +478,6 @@ fun SuslikChefApp() {
     var showStoreDialog by remember { mutableStateOf(false) }
     var variantPickerSlot by remember { mutableStateOf<String?>(null) }
     var editingSku by remember { mutableStateOf<MagnitSku?>(null) }
-    var initialStoreLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedStore.id) {
         allSkus.groupBy { it.ingredientSlot }.forEach { (slot, list) ->
@@ -497,12 +490,8 @@ fun SuslikChefApp() {
             val saved = if (prefs.contains(key)) prefs.getFloat(key, sku.priceRub.toFloat()).toDouble() else sku.priceRub
             skuPrices[sku.skuId] = saved
         }
-        lastSyncLabel = prefs.getString("last_sync_${selectedStore.id}", "Обновлено 0 цен • цены магазина") ?: "Обновлено 0 цен • цены магазина"
-        if (!initialStoreLoaded) {
-            initialStoreLoaded = true
-        } else {
-            syncTriggerNonce++
-        }
+        lastSyncLabel = prefs.getString("last_sync_${selectedStore.id}", "Обновлено 0 цен • цены магазина")
+            ?: "Обновлено 0 цен • цены магазина"
     }
 
     val budgetRub = budgetInput.replace(',', '.').trim().toDoubleOrNull() ?: 0.0
@@ -624,7 +613,6 @@ fun SuslikChefApp() {
         },
         onDataParsed = { parsedMap ->
             var updatedPricesCount = 0
-            var foundPhotosCount = 0
             val editor = prefs.edit()
             parsedMap.forEach { (skuId, data) ->
                 if (data.priceRub != null && data.priceRub in 5.0..5000.0) {
@@ -635,21 +623,16 @@ fun SuslikChefApp() {
                     skuPrices[skuId] = data.priceRub
                     editor.putFloat("price_${selectedStore.id}_$skuId", data.priceRub.toFloat())
                 }
-                if (!data.imageUrl.isNullOrBlank()) {
-                    skuImageUrls[skuId] = data.imageUrl
-                    editor.putString("img_$skuId", data.imageUrl)
-                    foundPhotosCount++
-                }
             }
             val nowStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             val updatedLabel = if (updatedPricesCount > 0) {
-                "Сайт $nowStr • обновлено $updatedPricesCount цен • фото: $foundPhotosCount"
+                "Сайт $nowStr • обновлено $updatedPricesCount цен"
             } else {
                 "Обновлено 0 цен • см. лог (${selectedStore.city})"
             }
             appendSyncLog(
                 context,
-                "Итог парсинга: обновлено цен=$updatedPricesCount, найдено фото=$foundPhotosCount, статус='$updatedLabel'"
+                "Итог парсинга: обновлено цен=$updatedPricesCount, статус='$updatedLabel'"
             )
             editor.putString("last_sync_${selectedStore.id}", updatedLabel)
             lastSyncLabel = updatedLabel
@@ -1409,6 +1392,7 @@ fun SuslikChefApp() {
                 selectedStoreId = store.id
                 prefs.edit().putString("selected_store_id", store.id).apply()
                 showStoreDialog = false
+                syncTriggerNonce++
             },
             onAddCustomStore = { city, address, format ->
                 val newStore = MagnitStore(
@@ -1424,6 +1408,7 @@ fun SuslikChefApp() {
                 selectedStoreId = newStore.id
                 prefs.edit().putString("selected_store_id", newStore.id).apply()
                 showStoreDialog = false
+                syncTriggerNonce++
             }
         )
     }
@@ -1565,77 +1550,48 @@ private fun DishTypeMainCard(
 @Composable
 private fun MagnitProductCardThumb(
     sku: MagnitSku,
-    imageUrl: String?,
+    @Suppress("UNUSED_PARAMETER") imageUrl: String?,
     sizeDp: Int
 ) {
-    val context = LocalContext.current
     val baseAccent = Color(sku.cardAccentColor)
-
-    @Composable
-    fun StyledPackFallback() {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            baseAccent.copy(alpha = 0.28f),
-                            baseAccent.copy(alpha = 0.12f)
-                        )
-                    )
-                )
-                .padding(4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = sku.badgeEmoji,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                ) {
-                    Text(
-                        text = sku.shortPackBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
-        }
-    }
 
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        baseAccent.copy(alpha = 0.28f),
+                        baseAccent.copy(alpha = 0.12f)
+                    )
+                )
+            )
+            .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (!imageUrl.isNullOrBlank()) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .setHeader("Referer", "https://magnit.ru/")
-                    .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile)")
-                    .crossfade(true)
-                    .build(),
-                contentDescription = sku.fullMagnitTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { StyledPackFallback() },
-                error = { StyledPackFallback() }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = sku.badgeEmoji,
+                style = MaterialTheme.typography.titleLarge
             )
-        } else {
-            StyledPackFallback()
+            Spacer(modifier = Modifier.height(2.dp))
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+            ) {
+                Text(
+                    text = sku.shortPackBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
         }
     }
 }
@@ -2220,7 +2176,7 @@ private fun BackgroundMagnitPriceSyncer(
         if (triggerNonce == 0) return@LaunchedEffect
 
         var finished = false
-        var jsScheduled = false
+        var dumpTriggered = false
         val mainHandler = Handler(Looper.getMainLooper())
         val targetUrl = "https://magnit.ru/"
 
@@ -2245,20 +2201,48 @@ private fun BackgroundMagnitPriceSyncer(
             cleanupWebView()
         }
 
+        fun runJsDump(tag: String) {
+            val wvCurrent = webViewHolder[0] ?: return
+            appendSyncLog(context, "Запуск JS-сборщика ($tag)")
+            wvCurrent.evaluateJavascript(
+                """
+                (function() {
+                    try {
+                        var title = document.title || '';
+                        var loc = location.href || '';
+                        var bodyTxt = document.body ? document.body.innerText.slice(0, 60000) : '';
+                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({
+                            title: title,
+                            href: loc,
+                            text: bodyTxt
+                        }));
+                    } catch (e) {
+                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({
+                            error: String(e),
+                            text: ''
+                        }));
+                    }
+                })();
+                """.trimIndent(),
+                null
+            )
+        }
+
         onStatusChanged(SyncStatus.SYNCING, null)
         cleanupWebView()
 
         mainHandler.postDelayed({
-            onDataParsed(emptyMap())
-            completeOnce(SyncStatus.OFFLINE_FALLBACK, null, "Таймаут 15 сек")
-        }, 15000L)
+            if (!finished) {
+                runJsDump("по таймауту 22с")
+            }
+        }, 22000L)
 
         val wv = WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.blockNetworkImage = false
-            settings.loadsImagesAutomatically = true
+            settings.blockNetworkImage = true
+            settings.loadsImagesAutomatically = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.userAgentString =
@@ -2281,6 +2265,20 @@ private fun BackgroundMagnitPriceSyncer(
             }
             addJavascriptInterface(bridge, "MagnitBridge")
 
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    val msg = consoleMessage?.message() ?: return false
+                    if (
+                        msg.contains("error", ignoreCase = true) ||
+                        msg.contains("blocked", ignoreCase = true) ||
+                        msg.contains("captcha", ignoreCase = true)
+                    ) {
+                        appendSyncLog(context, "JS console (${consoleMessage.messageLevel()}): $msg")
+                    }
+                    return false
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
@@ -2292,58 +2290,21 @@ private fun BackgroundMagnitPriceSyncer(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (finished) return
-                    appendSyncLog(context, "onPageFinished: url=$url, jsScheduled=$jsScheduled")
-                    if (jsScheduled) return
-                    jsScheduled = true
+                    appendSyncLog(context, "onPageFinished: url=$url, dumpTriggered=$dumpTriggered")
+                    if (dumpTriggered) return
+                    dumpTriggered = true
 
                     mainHandler.postDelayed({
                         if (!finished) {
-                            appendSyncLog(context, "Скролл страницы перед чтением DOM")
                             webViewHolder[0]?.scrollBy(0, 800)
                         }
                     }, 1500L)
 
                     mainHandler.postDelayed({
                         if (!finished) {
-                            appendSyncLog(context, "Выполняем JS-парсер DOM")
-                            webViewHolder[0]?.evaluateJavascript(
-                                """
-                                (function() {
-                                    try {
-                                        var title = document.title || '';
-                                        var loc = location.href || '';
-                                        var cards = [];
-                                        var imgs = document.querySelectorAll('img');
-                                        for (var i = 0; i < imgs.length; i++) {
-                                            var img = imgs[i];
-                                            var srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
-                                            var firstSrcset = srcset ? srcset.split(',')[0].trim().split(' ')[0] : '';
-                                            var src = img.currentSrc || img.src || img.getAttribute('data-src') || firstSrcset || '';
-                                            if (!src || src.indexOf('http') !== 0) continue;
-                                            if (src.indexOf('.svg') !== -1 || src.indexOf('logo') !== -1 || src.indexOf('favicon') !== -1) continue;
-                                            var p = img.parentElement;
-                                            var txt = '';
-                                            for (var d = 0; d < 7 && p; d++) {
-                                                var cand = (p.innerText || p.getAttribute('alt') || img.alt || '').trim();
-                                                if (cand.length >= 3) {
-                                                    txt = cand.slice(0, 300);
-                                                    if (cand.length >= 8) break;
-                                                }
-                                                p = p.parentElement;
-                                            }
-                                            cards.push({ img: src, text: txt });
-                                        }
-                                        var bodyTxt = document.body ? document.body.innerText.slice(0, 60000) : '';
-                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ title: title, href: loc, cards: cards, text: bodyTxt }));
-                                    } catch (e) {
-                                        MagnitBridge.onCatalogJsonCollected(JSON.stringify({ error: String(e), cards: [], text: '' }));
-                                    }
-                                })();
-                                """.trimIndent(),
-                                null
-                            )
+                            runJsDump("через 4.5с после onPageFinished")
                         }
-                    }, 4000L)
+                    }, 4500L)
                 }
 
                 override fun onReceivedHttpError(
@@ -2408,37 +2369,12 @@ private fun extractCatalogDataFromWebDump(
         }
         val pageTitle = root.optString("title")
         val pageHref = root.optString("href")
-        val cards = root.optJSONArray("cards") ?: JSONArray()
         val fullText = root.optString("text")
         val snippet = fullText.replace('\n', ' ').take(180)
         appendSyncLog(
             context,
-            "Страница: title='$pageTitle', href='$pageHref', cards=${cards.length()}, textLen=${fullText.length}, sample='$snippet'"
+            "Страница: title='$pageTitle', href='$pageHref', textLen=${fullText.length}, sample='$snippet'"
         )
-
-        for (i in 0 until cards.length()) {
-            val item = cards.optJSONObject(i) ?: continue
-            val imgUrl = item.optString("img").takeIf { it.startsWith("http") }
-            val txt = item.optString("text")
-            val txtLower = txt.lowercase(Locale.getDefault())
-
-            for (sku in skus) {
-                if (result.containsKey(sku.skuId)) continue
-                if (sku.searchKeywords.any { kw -> txtLower.contains(kw) }) {
-                    val match = priceRegex.find(txt)
-                    val parsedPrice = match?.let {
-                        val whole = it.groupValues[1].toDoubleOrNull() ?: 0.0
-                        val frac = it.groupValues.getOrNull(2)?.takeIf { f -> f.isNotEmpty() }
-                            ?.let { f -> "0.$f".toDoubleOrNull() } ?: 0.0
-                        val v = whole + frac
-                        if (v in 12.0..2500.0) v else null
-                    }
-                    if (parsedPrice != null || imgUrl != null) {
-                        result[sku.skuId] = ParsedMagnitItemData(parsedPrice, imgUrl)
-                    }
-                }
-            }
-        }
 
         if (fullText.isNotBlank()) {
             val lines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -2455,8 +2391,7 @@ private fun extractCatalogDataFromWebDump(
                                 ?.let { "0.$it".toDoubleOrNull() } ?: 0.0
                             val v = whole + frac
                             if (v in 12.0..2500.0) {
-                                val prevImg = result[sku.skuId]?.imageUrl
-                                result[sku.skuId] = ParsedMagnitItemData(v, prevImg)
+                                result[sku.skuId] = ParsedMagnitItemData(v, null)
                             }
                         }
                     }
