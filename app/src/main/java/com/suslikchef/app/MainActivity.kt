@@ -304,24 +304,24 @@ private fun formatPriceRange(minRub: Double, maxRub: Double): String {
 }
 
 private fun openMagnitProductInBrowser(context: Context, sku: MagnitSku) {
-    val searchText = "${sku.baseIngredientName} ${sku.brandTag}".trim()
+    val queryText = "${sku.baseIngredientName} ${sku.brandTag}".trim()
     val encoded = try {
-        URLEncoder.encode(searchText, "UTF-8")
+        URLEncoder.encode(queryText, "UTF-8")
     } catch (_: Exception) {
         sku.baseIngredientName
     }
     val uri = Uri.parse("https://magnit.ru/search?q=$encoded")
-    try {
-        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            if (context !is ComponentActivity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+    val baseIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        if (context !is ComponentActivity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(viewIntent)
+    }
+    try {
+        context.startActivity(baseIntent)
     } catch (_: Exception) {
         try {
-            val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Открыть в браузере").apply {
+            val chooser = Intent.createChooser(baseIntent, "Открыть на сайте Магнита").apply {
                 if (context !is ComponentActivity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -620,7 +620,7 @@ fun SuslikChefApp() {
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Категории и чек • ${recipes.size} рецептов",
+                                text = "Разделы блюд и чек • ${recipes.size} рецептов",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1343,8 +1343,7 @@ private fun DishTypeMainCard(
                             }
                         }
                         Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
+                            modifier = Modifier.align(Alignment.BottomEnd)
                         ) {
                             SuslikChefAvatarBadge(
                                 avatarBitmap = avatarBitmap,
@@ -1367,13 +1366,6 @@ private fun DishTypeMainCard(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = "Внутри: ${card.subGroups.take(3).joinToString(", ") { it.subGroupTitle }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
 
@@ -1386,24 +1378,6 @@ private fun DishTypeMainCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     softWrap = false,
                     maxLines = 1
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Нажмите, чтобы открыть варианты • ${modeExpenseLabel(rep.modeIndex)}: от ~${formatRub(card.minCheckRub)} ₽",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
