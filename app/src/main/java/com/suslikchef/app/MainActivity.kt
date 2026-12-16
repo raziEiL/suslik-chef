@@ -2358,8 +2358,23 @@ private fun extractCatalogDataFromWebDump(
         appendSyncLog(context, "Парсер: пустой rawJson")
         return emptyMap()
     }
+
     val result = mutableMapOf<String, ParsedMagnitItemData>()
-    val priceRegex = Regex("""(\d{2,4})(?:[.,](\d{1,2}))?\s*(?:₽|руб)""", RegexOption.IGNORE_CASE)
+    val priceRegex = Regex("""(\d{2,4})(?:[.,](\d{1,2}))?[\s\u00A0\u2009\u200A]*(?:₽|руб)""", RegexOption.IGNORE_CASE)
+    val sectionHeaders = setOf(
+        "сыры", "молоко", "хлеб", "овощи", "фрукты", "мясо", "птица",
+        "напитки", "бакалея", "избранное", "товары недели", "все",
+        "финальная цена", "только у нас", "разные сорта"
+    )
+
+    fun parsePriceFromLine(line: String): Double? {
+        val match = priceRegex.find(line) ?: return null
+        val whole = match.groupValues[1].toDoubleOrNull() ?: return null
+        val frac = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
+            ?.let { "0.$it".toDoubleOrNull() } ?: 0.0
+        val value = whole + frac
+        return if (value in 12.0..2500.0) value else null
+    }
 
     try {
         val root = JSONObject(rawJson)
@@ -2370,31 +2385,54 @@ private fun extractCatalogDataFromWebDump(
         val pageTitle = root.optString("title")
         val pageHref = root.optString("href")
         val fullText = root.optString("text")
-        val snippet = fullText.replace('\n', ' ').take(180)
         appendSyncLog(
             context,
-            "Страница: title='$pageTitle', href='$pageHref', textLen=${fullText.length}, sample='$snippet'"
+            "Страница: title='$pageTitle', href='$pageHref', textLen=${fullText.length}"
         )
 
-        if (fullText.isNotBlank()) {
-            val lines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            for (i in lines.indices) {
-                val lineLower = lines[i].lowercase(Locale.getDefault())
-                for (sku in skus) {
-                    if (result[sku.skuId]?.priceRub != null) continue
-                    if (sku.searchKeywords.any { kw -> lineLower.contains(kw) }) {
-                        val windowText = lines.subList(i, minOf(i + 6, lines.size)).joinToString(" ")
-                        val match = priceRegex.find(windowText)
-                        if (match != null) {
-                            val whole = match.groupValues[1].toDoubleOrNull() ?: continue
-                            val frac = match.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() }
-                                ?.let { "0.$it".toDoubleOrNull() } ?: 0.0
-                            val v = whole + frac
-                            if (v in 12.0..2500.0) {
-                                result[sku.skuId] = ParsedMagnitItemData(v, null)
-                            }
+        if (fullText.isBlank()) return emptyMap()
+
+        val lines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        for (i in lines.indices) {
+            val line = lines[i]
+            val lineLow = line.lowercase(Locale.getDefault())
+            if (lineLow.length < 4 || lineLow in sectionHeaders) continue
+
+            for (sku in skus) {
+                if (result.containsKey(sku.skuId)) continue
+
+                val kwMatched = sku.searchKeywords.any { kw ->
+                    val kwLow = kw.lowercase(Locale.getDefault())
+                    if (kwLow == "сыр" && lineLow == "сыры") false
+                    else lineLow.contains(kwLow)
+                }
+                if (!kwMatched) continue
+
+                val badForSku = when (sku.ingredientSlot) {
+                    "oil" -> lineLow.contains("сливочн") || lineLow.contains("топлён") || lineLow.contains("топленое")
+                    "cheese" -> lineLow.contains("творожн") || lineLow.contains("плавлен")
+                    "tomato" -> lineLow.contains("паста") || lineLow.contains("соус")
+                    "milk" -> lineLow.contains("сгущён") || lineLow.contains("сгущен") || lineLow.contains("сухое")
+                    "onion" -> lineLow.contains("зелён") || lineLow.contains("зелен")
+                    else -> false
+                }
+                if (badForSku) continue
+
+                // На странице Магнита цена в innerText идёт строкой выше названия (i - 1, i - 2)
+                val candidateIndices = listOf(i - 1, i - 2, i + 1, i + 2)
+                var foundPrice: Double? = null
+                for (idx in candidateIndices) {
+                    if (idx in lines.indices) {
+                        val parsed = parsePriceFromLine(lines[idx])
+                        if (parsed != null) {
+                            foundPrice = parsed
+                            break
                         }
                     }
+                }
+
+                if (foundPrice != null) {
+                    result[sku.skuId] = ParsedMagnitItemData(foundPrice, null)
                 }
             }
         }
