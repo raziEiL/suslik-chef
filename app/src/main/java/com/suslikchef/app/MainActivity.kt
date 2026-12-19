@@ -10,11 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -95,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,7 +117,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 // ============================================================
-//  JS-парсер magnit.ru (без изменений — проверен дампами)
+//  JS-парсер magnit.ru
 // ============================================================
 
 private val PARSER_JS: String = """
@@ -264,23 +265,30 @@ private fun parseDiscountPercent(s: String?): Int? {
 //  Модели данных
 // ============================================================
 
-/**
- * Слот ингредиента: что это за продукт (без привязки к конкретному SKU/бренду).
- * Реальные товары приходят из парсера — см. SlotVariant.
- */
+data class MagnitStore(
+    val id: String,
+    val title: String,
+    val format: String,
+    val city: String,
+    val address: String,
+    val shopCode: String = "",
+    val storeType: String = "express",
+    val storeTypeCode: String = "MM",
+    val catalogType: String = "3",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0
+)
+
 data class IngredientSlot(
     val slotId: String,
     val displayName: String,
     val emoji: String,
     val accentColor: Long,
-    val searchQueries: List<String>,      // пробуем по очереди, пока не получим варианты
+    val searchQueries: List<String>,
     val includeRegex: Regex,
     val excludeRegex: Regex
 )
 
-/**
- * Реальный товар с magnit.ru. Заполняется парсером.
- */
 data class SlotVariant(
     val title: String,
     val price: Double,
@@ -297,7 +305,6 @@ data class SlotVariant(
     val isWeighted: Boolean
         get() = !isPieceCounted && (pricePerKg != null || weight == null)
 
-    /** ₽/кг для сортировки и показа. Для яиц — за штуку. */
     fun comparisonPrice(): Double {
         if (isPieceCounted) return price / pieces!!
         effectivePricePerKg()?.let { return it }
@@ -365,14 +372,6 @@ data class CategorySummary(
     val recipes: List<CalculatedDishOption>,
     val minCheckRub: Double,
     val maxCheckRub: Double
-)
-
-data class MagnitStore(
-    val id: String,
-    val title: String,
-    val format: String,
-    val city: String,
-    val address: String
 )
 
 enum class DishSortOrder(val label: String) {
@@ -479,14 +478,9 @@ private fun appendSyncLog(context: Context, message: String) {
 private fun readSyncLog(context: Context): String {
     val f = File(context.filesDir, "magnit_sync_log.txt")
     return if (f.exists()) {
-        try {
-            f.readText().ifBlank { "Лог пока пуст." }
-        } catch (e: Exception) {
-            "Ошибка чтения лога: ${e.message}"
-        }
-    } else {
-        "Файл лога ещё не создан."
-    }
+        try { f.readText().ifBlank { "Лог пока пуст." } }
+        catch (e: Exception) { "Ошибка чтения лога: ${e.message}" }
+    } else "Файл лога ещё не создан."
 }
 
 private fun clearSyncLog(context: Context) {
@@ -540,9 +534,7 @@ private fun formatGrams(g: Int): String =
 private fun openMagnitProductInBrowser(context: Context, variant: SlotVariant) {
     val encoded = try {
         URLEncoder.encode(variant.title, "UTF-8")
-    } catch (_: Exception) {
-        variant.title
-    }
+    } catch (_: Exception) { variant.title }
     val uri = Uri.parse("https://magnit.ru/search?term=$encoded")
     val baseIntent = Intent(Intent.ACTION_VIEW, uri).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
@@ -630,7 +622,7 @@ private fun variantsKey(storeId: String, slotId: String) = "variants_${storeId}_
 private fun selectedTitleKey(storeId: String, slotId: String) = "sel_title_${storeId}_$slotId"
 
 // ============================================================
-//  Слоты (24 + молоко)
+//  Слоты
 // ============================================================
 
 private fun buildIngredientSlots(): List<IngredientSlot> {
@@ -649,7 +641,7 @@ private fun buildIngredientSlots(): List<IngredientSlot> {
             Regex("""сметан""", I),
             Regex("""молокосодержащ|по\s+технологии|продукт\s+молочн|сыр|масло|соус|заправк""", I)),
         IngredientSlot("tomato", "Томаты", "🍅", 0xFFDC2626,
-            listOf("томаты", "помидоры"),
+            listOf("томаты"),
             Regex("""томат""", I),
             Regex("""паста|соус|кетчуп|маринован|в\s+собственном\s+соку|в\s+томатном\s+соке|протерт|резаные|консервирован|мякоть|фасоль|баклажан|корнишон|сок""", I)),
         IngredientSlot("cheese", "Сыр", "🧀", 0xFFEAB308,
@@ -657,15 +649,15 @@ private fun buildIngredientSlots(): List<IngredientSlot> {
             Regex("""\bсыр\b""", I),
             Regex("""сырок|сырный\s+продукт""", I)),
         IngredientSlot("oil", "Масло растительное", "🫗", 0xFFD97706,
-            listOf("масло подсолнечное", "подсолнечное масло"),
+            listOf("масло подсолнечное"),
             Regex("""подсолнечн""", I),
             Regex("""сливочн|топлён|топлен|кокосов|льнян|горчичн|кукурузн|оливков|рапсов|кунжутн|арахисов|соев|маргарин|добавлением|смесь\s+масел""", I)),
         IngredientSlot("potato", "Картофель", "🥔", 0xFFA16207,
-            listOf("картофель", "картошка"),
+            listOf("картофель"),
             Regex("""картоф|картош""", I),
             Regex("""фри|по-деревенски|стрипсы|отварн|пастеризован|пюре|овощи|запеканк|клецк|драник|чипс|соус""", I)),
         IngredientSlot("onion", "Лук", "🧅", 0xFFB45309,
-            listOf("лук репчатый", "лук"),
+            listOf("лук"),
             Regex("""\bлук\b|луков""", I),
             Regex("""зел[её]н|перо|порей|шалот|приправ|специ|смесь|сухая|сухие|чесночн|чипс""", I)),
         IngredientSlot("carrot", "Морковь", "🥕", 0xFFEA580C,
@@ -673,19 +665,19 @@ private fun buildIngredientSlots(): List<IngredientSlot> {
             Regex("""морков""", I),
             Regex("""отварн|вакуум|по-корейски|корейск|салат|икра|пюре|сок|детск|фрутонян|заморож""", I)),
         IngredientSlot("cabbage", "Капуста", "🥬", 0xFF16A34A,
-            listOf("капуста белокочанная", "капуста"),
+            listOf("капуста"),
             Regex("""капуст""", I),
             Regex("""квашен|маринован|по-корейски|морской|салат|брокколи|брюссельск|цветн|пекинск|с\s+хреном|с\s+клюквой|заморож""", I)),
         IngredientSlot("cucumber", "Огурцы", "🥒", 0xFF15803D,
-            listOf("огурцы свежие", "огурцы"),
+            listOf("огурцы"),
             Regex("""огурц|огурчик""", I),
             Regex("""маринован|солен|солёные|консервирован|корнишон|дядя\s+ваня|green\s+ribbon|по-французски|по-берлински|кубань\s+продукт|ассорти|патиссон""", I)),
         IngredientSlot("buckwheat", "Гречка", "🤎", 0xFF78350F,
-            listOf("гречка", "гречневая крупа"),
+            listOf("гречка"),
             Regex("""греч|гречн""", I),
             Regex("""пюре|мясо|свинин|говядин|кашей|каша\s+с|готов|завтрак|мюсли|хлопья|ассорти""", I)),
         IngredientSlot("oats", "Овсянка", "🥣", 0xFF65A30D,
-            listOf("овсяные хлопья", "геркулес", "овсянка"),
+            listOf("овсяные хлопья", "овсянка"),
             Regex("""овсян|геркулес""", I),
             Regex("""каша|мюсли|завтрак|быстров|без\s+варки|детск|с\s+молоком|фрутонян|порцион""", I)),
         IngredientSlot("peas", "Горох", "🟡", 0xFFCA8A04,
@@ -701,15 +693,15 @@ private fun buildIngredientSlots(): List<IngredientSlot> {
             Regex("""\bсоль\b""", I),
             Regex("""нитритн|для\s+консерв""", I)),
         IngredientSlot("pepper", "Перец", "🌶️", 0xFF334155,
-            listOf("перец черный молотый", "перец молотый"),
+            listOf("перец черный молотый"),
             Regex("""перец""", I),
             Regex("""приправ|специ|смесь\s+перцев|4\s+перца|лимонн|душист|чили|сладк|болгар|палермо|стручков""", I)),
         IngredientSlot("chicken_thigh", "Куриное бедро", "🍗", 0xFFEA580C,
-            listOf("бедро куриное", "куриное бедро", "бедро цыпленка", "курица"),
+            listOf("бедро куриное", "бедро цыпленка"),
             Regex("""(?=.*(?:кури|цыпл|бройлер|петелин))(?=.*(?:бедр|окороч))""", I),
             Regex("""копч|варено-копч|фарш|печен|сердц|желудк|голов|крыл|голень|тушк|плов|котлет|чевапч|купат|шашлык|фрикадел|шниц|вок|табак|паниров|яйц|макарон|соус|рис|овощ|кус-кус|готов|индейк|индюш""", I)),
         IngredientSlot("chicken_fillet", "Куриное филе", "🥩", 0xFFE11D48,
-            listOf("куриное филе", "филе грудки", "курица"),
+            listOf("куриное филе", "филе грудки"),
             Regex("""(?=.*(?:кури|цыпл|бройлер|петелин))(?=.*(?:филе|грудк))""", I),
             Regex("""фарш|печен|сердц|желудк|голов|ноги|крыл|бедро|голень|тушк|окороч|плов|котлет|чевапч|купат|шашлык|фрикадел|шниц|вок|табак|копч|паниров|яйц|макарон|соус|рис|овощ|кус-кус|готов|индейк|индюш|морковн|сливочн""", I)),
         IngredientSlot("minced_meat", "Фарш", "🍖", 0xFFB91C1C,
@@ -740,11 +732,10 @@ private fun buildIngredientSlots(): List<IngredientSlot> {
 }
 
 // ============================================================
-//  Рецепты — рукописные, 28 штук, без декартова произведения
+//  Рецепты — 28 рукописных
 // ============================================================
 
 private fun buildRecipes(): List<RecipeItem> = listOf(
-    // === СУПЫ ===
     RecipeItem(1, "soups", "Супы", "Щи из свежей капусты с курицей", 45, "🍲", 0xFFDC2626,
         ingredients = listOf(
             RecipeIngredientReq("cabbage", 200),
@@ -819,7 +810,6 @@ private fun buildRecipes(): List<RecipeItem> = listOf(
             "Переложите зажарку в суп, варите 5 минут. Приправьте солью и перцем."
         )),
 
-    // === ВТОРЫЕ ===
     RecipeItem(5, "mains", "Вторые", "Плов с курицей", 40, "🍛", 0xFFD97706,
         ingredients = listOf(
             RecipeIngredientReq("rice", 150),
@@ -974,7 +964,6 @@ private fun buildRecipes(): List<RecipeItem> = listOf(
             "Тушите под крышкой на слабом огне 25 минут. Приправьте."
         )),
 
-    // === ЗАВТРАКИ ===
     RecipeItem(15, "breakfast", "Завтраки", "Овсянка на молоке", 15, "🥣", 0xFF65A30D,
         ingredients = listOf(
             RecipeIngredientReq("oats", 60),
@@ -1070,7 +1059,6 @@ private fun buildRecipes(): List<RecipeItem> = listOf(
             "Жарьте под крышкой 4 минуты до готовности белка."
         )),
 
-    // === САЛАТЫ ===
     RecipeItem(23, "salads", "Салаты", "Салат из огурцов и помидоров", 10, "🥗", 0xFF15803D,
         ingredients = listOf(
             RecipeIngredientReq("cucumber", 200),
@@ -1112,7 +1100,6 @@ private fun buildRecipes(): List<RecipeItem> = listOf(
             "Соедините, посолите, поперчите и заправьте сметаной."
         )),
 
-    // === ГАРНИРЫ ===
     RecipeItem(26, "sides", "Гарниры", "Отварной рис", 20, "🍚", 0xFFD97706,
         ingredients = listOf(
             RecipeIngredientReq("rice", 150),
@@ -1150,71 +1137,87 @@ private fun buildRecipes(): List<RecipeItem> = listOf(
 )
 
 // ============================================================
-//  Хранилище магазинов (адрес Таганрога реальный — см. TODO)
+//  Магазины — ровно два адреса
 // ============================================================
 
 private fun buildPresetMagnitStores(): List<MagnitStore> = listOf(
-    // TODO: подтверждено пользователем — адрес реальный, не выдуманный.
     MagnitStore(
         id = "m_taganrog_dzerzhinskogo_1",
         title = "Магнит",
-        format = "Магнит у дома",
+        format = "Магнит Экспресс",
         city = "Ростовская обл., г. Таганрог",
-        address = "ул. Дзержинского, д. 1"
+        address = "ул. Дзержинского, д. 1",
+        shopCode = "840260",
+        storeType = "express",
+        storeTypeCode = "MM",
+        catalogType = "3",
+        latitude = 47.221754,
+        longitude = 38.916181
     ),
     MagnitStore(
-        id = "m_rnd_1",
+        id = "m_zelenograd_k2019",
         title = "Магнит",
-        format = "Магнит у дома",
-        city = "Ростов-на-Дону",
-        address = "пр. Будённовский, 50"
-    ),
-    MagnitStore(
-        id = "m_perm_1",
-        title = "Магнит",
-        format = "Магнит у дома",
-        city = "Пермь",
-        address = "ул. Менжинского, 26"
-    ),
-    MagnitStore(
-        id = "m_msk_1",
-        title = "Магнит",
-        format = "Магнит у дома",
-        city = "Москва",
-        address = "ул. Земляной Вал, 33"
+        format = "Магнит Экспресс",
+        city = "Москва, г. Зеленоград",
+        address = "к. 2019",
+        shopCode = "517019",
+        storeType = "express",
+        storeTypeCode = "MM",
+        catalogType = "3",
+        latitude = 55.97075,
+        longitude = 37.166388
     )
 )
 
-private fun loadCustomStores(prefs: android.content.SharedPreferences): List<MagnitStore> {
-    val jsonStr = prefs.getString("custom_stores_json", "[]") ?: "[]"
-    return try {
-        val arr = JSONArray(jsonStr)
-        (0 until arr.length()).mapNotNull { idx ->
-            val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
-            MagnitStore(
-                id = obj.optString("id"),
-                title = obj.optString("title", "Магнит"),
-                format = obj.optString("format", "Магнит у дома"),
-                city = obj.optString("city"),
-                address = obj.optString("address")
-            )
-        }
-    } catch (_: Exception) { emptyList() }
-}
+// ============================================================
+//  Куки магазина для WebView
+// ============================================================
 
-private fun saveCustomStores(prefs: android.content.SharedPreferences, stores: List<MagnitStore>) {
-    val arr = JSONArray()
-    stores.forEach { s ->
-        arr.put(JSONObject().apply {
-            put("id", s.id); put("title", s.title); put("format", s.format)
-            put("city", s.city); put("address", s.address)
-        })
+private fun applyStoreCookies(store: MagnitStore) {
+    if (store.shopCode.isBlank()) return
+    val cm = CookieManager.getInstance()
+    cm.setAcceptCookie(true)
+
+    val encodedShopCode = try {
+        URLEncoder.encode("\"${store.shopCode}\"", "UTF-8")
+    } catch (_: Exception) {
+        "%22${store.shopCode}%22"
     }
-    prefs.edit().putString("custom_stores_json", arr.toString()).apply()
+    cm.setCookie("https://magnit.ru", "shopCode=$encodedShopCode")
+    cm.setCookie("https://magnit.ru", "x_shop_type=${store.storeTypeCode}")
+    cm.setCookie("https://magnit.ru", "nmg_dt=DELIVERY_TYPE_PICKUP")
+    cm.setCookie("https://magnit.ru", "nmg_sp=Y")
+
+    val pickupsJson = buildString {
+        append("{\"")
+        append(store.storeType)
+        append("\":{\"storeCode\":\"")
+        append(store.shopCode)
+        append("\",\"storeType\":\"")
+        append(store.storeType)
+        append("\",\"service\":\"")
+        append(store.storeType)
+        append("\",\"type\":\"")
+        append(store.storeTypeCode)
+        append("\",\"coordinates\":{\"latitude\":")
+        append(store.latitude)
+        append(",\"longitude\":")
+        append(store.longitude)
+        append("},\"catalogType\":\"")
+        append(store.catalogType)
+        append("\"}}}")
+    }
+    val encodedPickups = try {
+        URLEncoder.encode(pickupsJson, "UTF-8")
+    } catch (_: Exception) {
+        pickupsJson
+    }
+    cm.setCookie("https://magnit.ru", "mg_search_pickups=$encodedPickups")
+    cm.flush()
 }
 
 // ============================================================
-//  Расчёт стоимости по слоту и выбранному варианту
+//  Расчёт
 // ============================================================
 
 private data class LineCostResult(
@@ -1230,7 +1233,6 @@ private data class LineCostResult(
 private fun calculateLineCost(variant: SlotVariant, neededGrams: Int): LineCostResult? {
     if (neededGrams <= 0) return null
 
-    // Яйца и другие штучные — считаем по штукам (1 шт ≈ 55 г)
     if (variant.isPieceCounted) {
         val piecesInPack = variant.pieces!!
         val piecesNeeded = max(1, ceil(neededGrams / 55.0).toInt())
@@ -1249,7 +1251,6 @@ private fun calculateLineCost(variant: SlotVariant, neededGrams: Int): LineCostR
         )
     }
 
-    // Весовые (цена за кг или указан ₽/кг на карточке) — покупаем граммами
     if (variant.isWeighted) {
         val step = 50
         val minPurchase = 150
@@ -1264,7 +1265,7 @@ private fun calculateLineCost(variant: SlotVariant, neededGrams: Int): LineCostR
                 }
                 if (kg > 0) variant.price / kg else variant.price
             }
-            else -> variant.price  // цена уже за кг
+            else -> variant.price
         }
 
         val oldPerKg: Double? = variant.oldPrice?.let { oldP ->
@@ -1295,7 +1296,6 @@ private fun calculateLineCost(variant: SlotVariant, neededGrams: Int): LineCostR
         )
     }
 
-    // Фасованные с известным весом — покупаем упаковками
     if (variant.weight != null && variant.weight > 0) {
         val weightG: Int = when (variant.unit) {
             "кг" -> (variant.weight * 1000).toInt()
@@ -1317,7 +1317,6 @@ private fun calculateLineCost(variant: SlotVariant, neededGrams: Int): LineCostR
         )
     }
 
-    // Вариант без веса и без ₽/кг — считаем как одну упаковку
     return LineCostResult(
         buyUnitsCount = 1,
         purchasedWeightGrams = neededGrams,
@@ -1401,10 +1400,8 @@ fun SuslikChefApp() {
     var selectedStoreId by remember {
         mutableStateOf(prefs.getString("selected_store_id", stores.first().id) ?: stores.first().id)
     }
-    var customStores by remember { mutableStateOf(loadCustomStores(prefs)) }
-    val allStores = remember(stores, customStores) { customStores + stores }
-    val selectedStore = remember(selectedStoreId, allStores) {
-        allStores.firstOrNull { it.id == selectedStoreId } ?: stores.first()
+    val selectedStore = remember(selectedStoreId, stores) {
+        stores.firstOrNull { it.id == selectedStoreId } ?: stores.first()
     }
 
     val variantsBySlot = remember { mutableStateMapOf<String, List<SlotVariant>>() }
@@ -1415,6 +1412,8 @@ fun SuslikChefApp() {
             ?: "Цены не загружены")
     }
     var syncStatus by remember { mutableStateOf(SyncStatus.IDLE) }
+    var syncProgress by remember { mutableStateOf(0) }
+    var syncProgressLabel by remember { mutableStateOf("") }
     var syncTriggerNonce by remember { mutableStateOf(0) }
     var showLogDialog by remember { mutableStateOf(false) }
 
@@ -1448,13 +1447,8 @@ fun SuslikChefApp() {
     val hasAnyPrices = variantsBySlot.values.any { it.isNotEmpty() }
 
     val categorySummaries = remember(
-        budgetRub,
-        servingsMode,
-        effectiveMultiplier,
-        sortOrder,
-        normalizedQuery,
-        variantsBySlot.toMap(),
-        selectedTitleBySlot.toMap()
+        budgetRub, servingsMode, effectiveMultiplier, sortOrder, normalizedQuery,
+        variantsBySlot.toMap(), selectedTitleBySlot.toMap()
     ) {
         if (budgetRub <= 0.0) {
             emptyList()
@@ -1521,10 +1515,18 @@ fun SuslikChefApp() {
         triggerNonce = syncTriggerNonce,
         onStatusChanged = { status, label ->
             syncStatus = status
+            if (status == SyncStatus.SYNCING) {
+                syncProgress = 0
+                syncProgressLabel = ""
+            }
             if (label != null) {
                 lastSyncLabel = label
                 prefs.edit().putString("last_sync_${selectedStore.id}", label).apply()
             }
+        },
+        onProgress = { pct, lbl ->
+            syncProgress = pct.coerceIn(0, 100)
+            syncProgressLabel = lbl
         },
         onDataParsed = { parsedMap ->
             var updatedTotal = 0
@@ -1637,16 +1639,39 @@ fun SuslikChefApp() {
                 if (syncStatus == SyncStatus.SYNCING) {
                     Spacer(modifier = Modifier.height(6.dp))
                     LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(4.dp)),
+                        progress = { (syncProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.primaryContainer
                     )
-                    Text(
-                        text = "Обходим слоты magnit.ru (пишем в лог)...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Загрузка цен: $syncProgress%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (syncProgressLabel.isNotEmpty()) {
+                            Text(
+                                text = syncProgressLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp)
+                            )
+                        }
+                    }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
@@ -1786,7 +1811,7 @@ fun SuslikChefApp() {
                                 text = if (syncStatus == SyncStatus.OFFLINE_FALLBACK) {
                                     "Не удалось загрузить цены. Проверьте интернет и попробуйте снова."
                                 } else {
-                                    "Мы не показываем приблизительные цены — только реальные товары с сайта. Нажмите кнопку ниже — загрузим актуальные цены для выбранного магазина (3–5 минут)."
+                                    "Мы не показываем приблизительные цены — только реальные товары с сайта. Нажмите кнопку ниже — загрузим актуальные цены для выбранного магазина."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -2088,7 +2113,10 @@ fun SuslikChefApp() {
                                     ) {
                                         val details = buildString {
                                             v.effectivePricePerKg()?.let { append("${formatRub(it)} ₽/кг") }
-                                            if (v.isPieceCounted) append("${v.pieces} шт")
+                                            if (v.isPieceCounted) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append("${v.pieces} шт")
+                                            }
                                             v.rating?.let {
                                                 if (isNotEmpty()) append(" • ")
                                                 append("★ $it")
@@ -2131,28 +2159,12 @@ fun SuslikChefApp() {
 
     if (showStoreDialog) {
         StorePickerDialog(
-            stores = allStores,
+            stores = stores,
             selectedStoreId = selectedStore.id,
             onDismiss = { showStoreDialog = false },
             onSelectStore = { store ->
                 selectedStoreId = store.id
                 prefs.edit().putString("selected_store_id", store.id).apply()
-                showStoreDialog = false
-                syncTriggerNonce++
-            },
-            onAddCustomStore = { city, address, format ->
-                val newStore = MagnitStore(
-                    id = "custom_${System.currentTimeMillis()}",
-                    title = "Магнит",
-                    format = format,
-                    city = city.trim(),
-                    address = address.trim()
-                )
-                val updated = listOf(newStore) + customStores
-                customStores = updated
-                saveCustomStores(prefs, updated)
-                selectedStoreId = newStore.id
-                prefs.edit().putString("selected_store_id", newStore.id).apply()
                 showStoreDialog = false
                 syncTriggerNonce++
             }
@@ -2574,64 +2586,56 @@ private fun StorePickerDialog(
     stores: List<MagnitStore>,
     selectedStoreId: String,
     onDismiss: () -> Unit,
-    onSelectStore: (MagnitStore) -> Unit,
-    onAddCustomStore: (city: String, address: String, format: String) -> Unit
+    onSelectStore: (MagnitStore) -> Unit
 ) {
-    var cityInput by remember { mutableStateOf("Ростовская обл., г. Таганрог") }
-    var addressInput by remember { mutableStateOf("") }
-    var formatInput by remember { mutableStateOf("Магнит у дома") }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("Выберите магазин «Магнит»", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+        title = {
+            Text(
+                "Выберите магазин «Магнит»",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
         text = {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                item {
-                    Text("Добавить свой адрес:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = cityInput, onValueChange = { cityInput = it },
-                        label = { Text("Город") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = addressInput, onValueChange = { addressInput = it },
-                        label = { Text("Улица и дом") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Магнит у дома", "Магнит Семейный").forEach { fmt ->
-                            FilterChip(selected = formatInput == fmt, onClick = { formatInput = fmt }, label = { Text(fmt) })
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = {
-                            if (cityInput.isNotBlank() && addressInput.isNotBlank()) {
-                                onAddCustomStore(cityInput, addressInput, formatInput)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Сохранить и выбрать") }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider()
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("Сохранённые точки:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                }
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 items(stores, key = { it.id }) { store ->
                     val isSelected = store.id == selectedStoreId
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline
+                        ),
                         modifier = Modifier.fillMaxWidth().clickable { onSelectStore(store) }
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text("${store.title} • ${store.format}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                            Text("${store.city}, ${store.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                "${store.title} • ${store.format}",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                "${store.city}, ${store.address}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (store.shopCode.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    "код магазина: ${store.shopCode}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -2652,6 +2656,7 @@ private fun BackgroundMagnitPriceSyncer(
     slots: List<IngredientSlot>,
     triggerNonce: Int,
     onStatusChanged: (SyncStatus, String?) -> Unit,
+    onProgress: (Int, String) -> Unit,
     onDataParsed: (Map<String, List<SlotVariant>>) -> Unit
 ) {
     val context = LocalContext.current
@@ -2670,50 +2675,87 @@ private fun BackgroundMagnitPriceSyncer(
         if (triggerNonce == 0) return@LaunchedEffect
 
         onStatusChanged(SyncStatus.SYNCING, null)
+        onProgress(0, "Подготовка...")
 
         val allVariants = mutableMapOf<String, List<SlotVariant>>()
         val webView = createSyncerWebView(context)
         webViewHolder[0] = webView
 
-        appendSyncLog(context, "Старт синка #$triggerNonce: магазин='${store.city}, ${store.address}'")
+        applyStoreCookies(store)
+        appendSyncLog(
+            context,
+            "Старт синка #$triggerNonce: магазин='${store.city}, ${store.address}', shopCode='${store.shopCode}', coords=${store.latitude},${store.longitude}"
+        )
+
+        suspend fun trySlot(slot: IngredientSlot, maxQueries: Int): List<SlotVariant> {
+            for (qIdx in 0 until minOf(maxQueries, slot.searchQueries.size)) {
+                val query = slot.searchQueries[qIdx]
+                val encoded = try { URLEncoder.encode(query, "UTF-8") } catch (_: Exception) { query }
+                val url = "https://magnit.ru/search?term=$encoded"
+                appendSyncLog(context, "  слот '${slot.slotId}' запрос [${qIdx + 1}]: '$query'")
+
+                try { webView.stopLoading() } catch (_: Exception) {}
+                try { webView.loadUrl("about:blank") } catch (_: Exception) {}
+                delay(400L)
+
+                val variants = parseMagnitSlot(
+                    webView = webView, url = url, expectedQuery = query, context = context, slot = slot
+                )
+                if (variants.isNotEmpty()) {
+                    appendSyncLog(context, "  → '${slot.slotId}' найдено: ${variants.size} (запрос '$query')")
+                    return variants
+                }
+                delay(1500L)
+            }
+            return emptyList()
+        }
 
         try {
             val total = slots.size
+            val failedSlots = mutableListOf<IngredientSlot>()
+
             for ((index, slot) in slots.withIndex()) {
-                appendSyncLog(
-                    context,
-                    "Слот ${index + 1}/$total: '${slot.slotId}' (${slot.displayName})"
-                )
+                val pctBefore = (index * 85) / max(1, total)
+                onProgress(pctBefore, "${slot.displayName} (${index + 1} из $total)")
 
-                var found: List<SlotVariant> = emptyList()
-                for (qIdx in slot.searchQueries.indices) {
-                    val query = slot.searchQueries[qIdx]
-                    val encoded = try { URLEncoder.encode(query, "UTF-8") } catch (_: Exception) { query }
-                    val url = "https://magnit.ru/search?term=$encoded"
-
-                    appendSyncLog(context, "  запрос [${qIdx + 1}/${slot.searchQueries.size}]: '$query'")
-
-                    val variants = parseMagnitSlot(
-                        webView = webView,
-                        url = url,
-                        expectedQuery = query,
-                        context = context,
-                        slot = slot
-                    )
-                    if (variants.isNotEmpty()) {
-                        found = variants
-                        break
-                    }
-                }
-
-                if (found.isNotEmpty()) {
-                    allVariants[slot.slotId] = found
-                    appendSyncLog(context, "  → вариантов: ${found.size}")
+                appendSyncLog(context, "Слот ${index + 1}/$total: '${slot.slotId}' (${slot.displayName}) [проход 1]")
+                val variants = trySlot(slot, maxQueries = 1)
+                if (variants.isNotEmpty()) {
+                    allVariants[slot.slotId] = variants
                 } else {
-                    appendSyncLog(context, "  → не найдено (все запросы пусты)")
+                    failedSlots.add(slot)
                 }
 
-                if (index < total - 1) delay(1200L)
+                val pctAfter = ((index + 1) * 85) / max(1, total)
+                onProgress(pctAfter, "${slot.displayName} (${index + 1} из $total)")
+
+                if (index % 3 == 2 && index < total - 1) {
+                    appendSyncLog(context, "  cooldown 20s...")
+                    onProgress(pctAfter, "Пауза 20 с перед следующим слотом...")
+                    delay(20000L)
+                } else if (index < total - 1) {
+                    delay(5000L)
+                }
+            }
+
+            if (failedSlots.isNotEmpty()) {
+                appendSyncLog(context, "Пауза 30s перед ретраем ${failedSlots.size} слотов...")
+                onProgress(85, "Пауза перед ретраем...")
+                delay(30000L)
+
+                for ((index, slot) in failedSlots.withIndex()) {
+                    val pctBefore = 85 + (index * 15) / max(1, failedSlots.size)
+                    onProgress(pctBefore, "Ретрай: ${slot.displayName} (${index + 1} из ${failedSlots.size})")
+
+                    appendSyncLog(context, "Ретрай ${index + 1}/${failedSlots.size}: '${slot.slotId}'")
+                    val variants = trySlot(slot, maxQueries = 2)
+                    if (variants.isNotEmpty()) allVariants[slot.slotId] = variants
+
+                    val pctAfter = 85 + ((index + 1) * 15) / max(1, failedSlots.size)
+                    onProgress(pctAfter, "Ретрай: ${slot.displayName} (${index + 1} из ${failedSlots.size})")
+
+                    if (index < failedSlots.size - 1) delay(5000L)
+                }
             }
         } catch (e: Exception) {
             appendSyncLog(context, "Синк: исключение -> ${e.message}")
@@ -2724,7 +2766,8 @@ private fun BackgroundMagnitPriceSyncer(
             webViewHolder[0] = null
         }
 
-        appendSyncLog(context, "Синк завершён: слотов с вариантами=${allVariants.size}")
+        onProgress(100, "Готово")
+        appendSyncLog(context, "Синк завершён: слотов с вариантами=${allVariants.size}/${slots.size}")
         onDataParsed(allVariants)
         onStatusChanged(
             if (allVariants.isNotEmpty()) SyncStatus.UPDATED else SyncStatus.OFFLINE_FALLBACK,
@@ -2744,7 +2787,11 @@ private fun createSyncerWebView(context: Context): WebView {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         settings.userAgentString =
-            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(this, true)
 
         addJavascriptInterface(MagnitParserBridgeInstance(), "MagnitBridge")
 
@@ -2763,10 +2810,6 @@ private fun createSyncerWebView(context: Context): WebView {
     }
 }
 
-/**
- * Загружает /search?term=..., парсит выдачу, фильтрует по include/exclude, сортирует по ₽/кг,
- * возвращает топ-10 реальных товаров для слота.
- */
 private suspend fun parseMagnitSlot(
     webView: WebView,
     url: String,
@@ -2784,6 +2827,9 @@ private suspend fun parseMagnitSlot(
             if (!completed.compareAndSet(false, true)) return
             MagnitParseState.currentCallback = null
             try { mainHandler.removeCallbacksAndMessages(null) } catch (_: Exception) {}
+            try {
+                webView.post { try { webView.stopLoading() } catch (_: Exception) {} }
+            } catch (_: Exception) {}
             try { if (cont.isActive) cont.resumeWith(Result.success(res)) } catch (_: Exception) {}
         }
 
@@ -2795,7 +2841,9 @@ private suspend fun parseMagnitSlot(
                 return@callback
             }
 
+            val rawCount = root?.optJSONArray("products")?.length() ?: 0
             val variants = extractVariantsForSlot(context, rawJson, slot)
+            appendSyncLog(context, "  сырых товаров: $rawCount, после фильтра: ${variants.size}")
             complete(variants)
         }
 
@@ -2830,15 +2878,16 @@ private suspend fun parseMagnitSlot(
 
         mainHandler.postDelayed({
             if (!completed.get()) {
-                appendSyncLog(context, "  таймаут по слоту '${slot.slotId}'")
+                appendSyncLog(context, "  ⏱ таймаут по слоту '${slot.slotId}'")
                 complete(emptyList())
             }
-        }, 12000L)
+        }, 25000L)
 
         webView.loadUrl(url)
 
         cont.invokeOnCancellation {
             MagnitParseState.currentCallback = null
+            try { webView.post { try { webView.stopLoading() } catch (_: Exception) {} } } catch (_: Exception) {}
             try { mainHandler.removeCallbacksAndMessages(null) } catch (_: Exception) {}
         }
     }
@@ -2906,13 +2955,8 @@ private fun extractVariantsForSlot(
             ))
         }
 
-        // Дедупликация по названию
         val unique = list.distinctBy { it.title }
-
-        // Сортировка по «сравнительной цене» (₽/кг, для яиц — ₽/шт)
         val sorted = unique.sortedBy { it.comparisonPrice() }
-
-        // Топ-10
         return sorted.take(10)
     } catch (e: Exception) {
         appendSyncLog(context, "  парсер: ${e.message}")
